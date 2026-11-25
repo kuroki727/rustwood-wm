@@ -6,6 +6,7 @@
 struct geometry {
     int x, y, width, height;
 };
+int coordinate_add(int origin, int delta);
 struct geometry placement_center(struct geometry area, int width, int height);
 struct geometry resize_geometry(struct geometry start, int dx, int dy, unsigned edges, int minw,
                                 int minh, int maxw, int maxh);

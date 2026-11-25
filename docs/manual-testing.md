@@ -1,6 +1,8 @@
 # Manual nested verification
 
-Do not run this until the compositor builds successfully. This checklist has
+The compositor now builds successfully. Before opening the first nested GUI,
+run `./scripts/validate.sh` from your own terminal, outside the restricted command
+sandbox, and inspect every failed/skipped result. This checklist has
 **not** been performed in the current environment. Keep a terminal open in Niri.
 Do not install a session file or change Niri, services, autostart, application
 configuration, Island or Chroma.

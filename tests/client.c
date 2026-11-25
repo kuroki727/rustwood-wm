@@ -22,12 +22,16 @@ struct client {
     struct wl_shm *shm;
     struct xdg_wm_base *shell;
     struct wl_seat *seat;
+    struct wl_pointer *pointer;
+    uint32_t press_serial;
+    int control;
+    bool disconnected;
 };
 struct window {
     struct wl_surface *surface;
     struct xdg_surface *xdg;
     struct xdg_toplevel *top;
-    bool configured, active;
+    bool configured, active, closed;
 };
 static void ping(void *data, struct xdg_wm_base *shell, uint32_t serial) {
     (void)data;
@@ -48,6 +52,52 @@ static void global(void *data, struct wl_registry *registry, uint32_t name, cons
     } else if (!strcmp(interface, wl_seat_interface.name))
         c->seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
 }
+static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
+    (void)data;
+    (void)p;
+    (void)serial;
+    (void)surface;
+    (void)x;
+    (void)y;
+}
+static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface) {
+    (void)data;
+    (void)p;
+    (void)serial;
+    (void)surface;
+}
+static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t x,
+                           wl_fixed_t y) {
+    (void)data;
+    (void)p;
+    (void)time;
+    (void)x;
+    (void)y;
+}
+static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time,
+                           uint32_t button, uint32_t state) {
+    (void)p;
+    (void)time;
+    (void)button;
+    struct client *c = data;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED)
+        c->press_serial = serial;
+}
+static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis,
+                         wl_fixed_t value) {
+    (void)data;
+    (void)p;
+    (void)time;
+    (void)axis;
+    (void)value;
+}
+static const struct wl_pointer_listener pointer_listener = {.enter = pointer_enter,
+                                                            .leave = pointer_leave,
+                                                            .motion = pointer_motion,
+                                                            .button = pointer_button,
+                                                            .axis = pointer_axis};
 static void removed(void *data, struct wl_registry *registry, uint32_t name) {
     (void)data;
     (void)registry;
@@ -71,14 +121,27 @@ static void top_configure(void *data, struct xdg_toplevel *top, int32_t width, i
     wl_array_for_each(state, states) if (*state == XDG_TOPLEVEL_STATE_ACTIVATED) w->active = true;
 }
 static void close_window(void *data, struct xdg_toplevel *top) {
-    (void)data;
+    struct window *w = data;
+    w->closed = true;
     (void)top;
 }
 static const struct xdg_toplevel_listener top_listener = {.configure = top_configure,
                                                           .close = close_window};
 static void sync_client(struct client *c) {
+    if (c->disconnected)
+        return;
     for (int i = 0; i < 3; i++)
         CHECK(wl_display_roundtrip(c->display) >= 0);
+}
+static void driver_command(struct client *c, char command) {
+    if (c->control < 0)
+        return;
+    CHECK(wl_display_flush(c->display) >= 0);
+    CHECK(write(c->control, &command, 1) == 1);
+    char reply;
+    CHECK(read(c->control, &reply, 1) == 1 && reply == 'K');
+    if (command != 'H')
+        sync_client(c);
 }
 static void buffer_release(void *data, struct wl_buffer *buffer) {
     (void)data;
@@ -176,7 +239,8 @@ static void popup_repositioned(void *data, struct xdg_popup *popup, uint32_t tok
 }
 static const struct xdg_popup_listener popup_events = {
     .configure = popup_geometry, .popup_done = popup_done, .repositioned = popup_repositioned};
-static void popup_test(struct client *c, struct window *parent, struct wl_buffer *buffer) {
+static void popup_test(struct client *c, struct window *parent, struct wl_buffer *buffer,
+                       bool hold) {
     struct wl_surface *surface = wl_compositor_create_surface(c->compositor);
     struct popup_state p = {.xdg = xdg_wm_base_get_xdg_surface(c->shell, surface)};
     xdg_surface_add_listener(p.xdg, &popup_listener, &p);
@@ -196,32 +260,74 @@ static void popup_test(struct client *c, struct window *parent, struct wl_buffer
     wl_surface_damage(surface, 0, 0, 320, 240);
     wl_surface_commit(surface);
     sync_client(c);
+    driver_command(c, 'U');
+    if (hold) {
+        driver_command(c, 'H');
+        while (wl_display_dispatch(c->display) >= 0) {
+        }
+        c->disconnected = true;
+    }
     xdg_popup_destroy(popup);
     xdg_surface_destroy(p.xdg);
     wl_surface_destroy(surface);
     sync_client(c);
 }
-int main(void) {
-    struct client c = {0};
+int main(int argc, char **argv) {
+    bool hold = argc == 2 && !strcmp(argv[1], "--hold");
+    struct client c = {.control = -1};
+    const char *fd = getenv("RUSTWOOD_TEST_CONTROL");
+    if (fd)
+        c.control = atoi(fd);
     c.display = wl_display_connect(NULL);
     CHECK(c.display);
     struct wl_registry *registry = wl_display_get_registry(c.display);
     wl_registry_add_listener(registry, &registry_listener, &c);
     sync_client(&c);
     CHECK(c.compositor && c.shm && c.shell && c.seat);
+    c.pointer = wl_seat_get_pointer(c.seat);
+    wl_pointer_add_listener(c.pointer, &pointer_listener, &c);
     struct wl_buffer *buffer = buffer_create(&c);
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < (hold ? 1 : 10); i++) {
         struct window a, b;
         window_create(&c, &a, buffer);
         window_create(&c, &b, buffer);
         CHECK(!a.active && b.active);
+        if (hold) {
+            popup_test(&c, &b, buffer, true);
+            window_destroy(&c, &b);
+            window_destroy(&c, &a);
+            break;
+        }
+        driver_command(&c, 'S');
+        driver_command(&c, 'C');
+        if (c.control >= 0)
+            CHECK(a.active && !b.active);
+        driver_command(&c, 'M');
+        driver_command(&c, 'R');
+        driver_command(&c, 'N');
+        if (c.control >= 0) {
+            driver_command(&c, 'P');
+            CHECK(c.press_serial);
+            xdg_toplevel_move(a.top, c.seat, c.press_serial);
+            sync_client(&c);
+            driver_command(&c, 'V');
+            driver_command(&c, 'P');
+            xdg_toplevel_resize(a.top, c.seat, c.press_serial, XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT);
+            sync_client(&c);
+            driver_command(&c, 'W');
+            driver_command(&c, 'C');
+            CHECK(b.active && !a.active);
+        }
         /* Invalid serials must never authorize interactive operations or crash. */
         xdg_toplevel_move(b.top, c.seat, 0);
         xdg_toplevel_resize(b.top, c.seat, 0, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT);
         sync_client(&c);
-        popup_test(&c, &b, buffer);
+        driver_command(&c, 'I');
+        popup_test(&c, &b, buffer, false);
+        driver_command(&c, 'D');
         window_destroy(&c, &b);
         CHECK(a.active);
+        driver_command(&c, 'E');
         /* Reuse an xdg role across unmap/remap with a fresh initial handshake. */
         wl_surface_attach(a.surface, NULL, 0, 0);
         wl_surface_commit(a.surface);
@@ -234,16 +340,23 @@ int main(void) {
         wl_surface_commit(a.surface);
         sync_client(&c);
         CHECK(a.active);
+        driver_command(&c, 'Q');
+        if (c.control >= 0)
+            CHECK(a.closed);
         window_destroy(&c, &a);
     }
     wl_buffer_destroy(buffer);
+    wl_pointer_destroy(c.pointer);
     wl_seat_destroy(c.seat);
     xdg_wm_base_destroy(c.shell);
     wl_shm_destroy(c.shm);
     wl_compositor_destroy(c.compositor);
     wl_registry_destroy(registry);
-    CHECK(wl_display_flush(c.display) >= 0);
+    if (!c.disconnected)
+        CHECK(wl_display_flush(c.display) >= 0);
     wl_display_disconnect(c.display);
+    if (c.control >= 0)
+        close(c.control);
     puts("xdg map/unmap/destroy, popup, invalid grabs, active-window focus restoration: OK");
     return 0;
 }

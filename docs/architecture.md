@@ -16,7 +16,10 @@ has one process-wide verbosity flag.
 Initialization creates display/signals, backend, renderer and buffer protocols,
 allocator, compositor/subcompositor/data-device globals, layout and scene,
 xdg-shell, seat/cursor, and event subscriptions. A unique named socket is bound
-before starting the backend. Clients launched by bindings receive that socket
+before starting the backend. The internal `server_init` socket flag allows tests
+to attach already-connected Wayland FDs without a listening socket; the CLI
+always requests a named socket. There is no new user-facing mode or protocol.
+Clients launched by bindings receive that socket
 in their child environment; the server retains its parent environment so its
 nested Wayland backend can keep using the existing session.
 
@@ -26,12 +29,17 @@ Backend loss terminates the loop; GPU loss also requests shutdown. No polling
 threads or timers are used for compositor operation.
 
 Cleanup first marks shutdown, then disconnects clients (unmap/destroy listeners
-remove views/popups), destroys the backend (outputs/input devices remove their
+remove views/popups), detaches all server-level subscriptions, destroys the backend (outputs/input devices remove their
 wrappers), cursor resources, scene and layout, allocator, renderer, signal
 sources and finally display/protocol globals. The same cleanup path handles
 partial initialization. Callbacks avoid choosing a new focus during shutdown.
-This intended order still needs a full sanitizer/runtime audit once wlroots is
-installed; successful policy tests do not establish compositor memory safety.
+The wlroots 0.20 backend requires its new-input/new-output listener lists to be
+empty when finished. `rw_unlisten` also handles partially initialized servers;
+backend-destroy callbacks detach subscriptions on external backend loss.
+Helper names are prefixed to avoid interposing the libc `listen` symbol.
+Headless device/output cycles, rendering, partial initialization and UBSan have
+been exercised. Real-client teardown and ASan/LSan still need validation outside
+the restricted sandbox; no complete memory-safety claim is made.
 
 ## Events and scene graph
 
@@ -45,7 +53,9 @@ view owns a wrapper tree containing a wlroots xdg surface subtree. The wrapper
 stores a non-owning view pointer for hit testing, is disabled while unmapped,
 and is explicitly destroyed with the view. xdg helper subtrees follow protocol
 surface lifetimes. Popup helper trees are parented below their parent xdg tree;
-small popup wrappers own commit/reposition/destroy subscriptions.
+small popup wrappers own commit/reposition/destroy subscriptions and observe
+scene-node destruction. Either protocol destruction or parent scene destruction
+clears the popup scene pointer and `xdg_surface.data`, preventing a stale reference.
 
 Outputs select the preferred mode when available, initialize rendering, commit
 an enabled state and join the layout. Scene outputs follow layout positions.
@@ -65,7 +75,9 @@ operations and restores focus to an eligible mapped window. Destroy removes
 all event subscriptions, the scene wrapper and the view allocation.
 
 `policy.c` is independent of wlroots: centering, resize clamping/edge anchoring
-and mapped-window focus selection are shared with unit tests. Focus uses stable
+and mapped-window focus selection are shared with unit tests. Geometry uses
+64-bit intermediate arithmetic and bounded integer coordinates to avoid overflow
+on extreme client sizes or pointer deltas. Focus uses stable
 creation order with wraparound and skips unmapped entries. A view's focus node
 is embedded in the view, so there is no separately allocated registry or owner.
 Focusing deactivates the previous toplevel, raises the new scene tree, activates
@@ -88,6 +100,9 @@ Each physical/nested keyboard gets a compiled XKB keymap and key/modifier/destro
 subscriptions. The seat's active keyboard follows the device delivering input.
 Compositor shortcuts are matched against a compiled binding table; all other
 key/modifier events are forwarded. Consumed key releases are tracked per device.
+Keyboard enter filters consumed keys, so a focus change cannot hand a client a
+shortcut key whose release the compositor will swallow. Shortcut consumption is
+recorded before actions that may change focus.
 
 The cursor attaches to the layout and pointer devices. Relative/absolute motion
 updates layout coordinates; scene hit testing finds both the leaf client surface

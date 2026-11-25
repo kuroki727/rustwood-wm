@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import signal
 import stat
+import socket
 import subprocess
 import sys
 import tempfile
@@ -38,8 +39,22 @@ with tempfile.TemporaryDirectory(prefix="rustwood-smoke-") as tmp:
     bad.write_text("[general\nterminal = 3")
     run(env, "--config", str(bad), "--check-config", expected=1)
     run(dict(env, WLR_BACKENDS="rustwood-invalid"), expected=1)
+    run(dict(env, WLR_RENDERER="rustwood-invalid"), expected=1)
     invalid_runtime = dict(env, XDG_RUNTIME_DIR=tmp + "/missing-runtime")
     run(invalid_runtime, expected=1)
+    probe = socket.socket(socket.AF_UNIX)
+    try:
+        probe.bind(str(runtime / "bind-probe"))
+    except PermissionError:
+        # Still exercise production socket-failure cleanup; do not pretend that
+        # unavailable real socket/client operations passed.
+        failure=run(env, expected=1)
+        assert b"cannot create Wayland socket" in failure.stderr
+        print("SKIP: sandbox denies Unix bind(); CLI/config/backend/socket failure cleanup passed")
+        sys.exit(77)
+    finally:
+        probe.close()
+    (runtime / "bind-probe").unlink()
     for sig in (signal.SIGTERM, signal.SIGINT):
         for iteration in range(3):
             logpath = runtime / f"{sig.name}-{iteration}.log"

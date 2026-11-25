@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
         puts("Configuration OK");
         return 0;
     }
-    if (!server_init(&s)) {
+    if (!server_init(&s, true)) {
         log_msg(LOG_ERROR, "compositor initialization failed");
         server_finish(&s);
         return 1;

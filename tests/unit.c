@@ -1,5 +1,6 @@
 #include "config.h"
 #include "policy.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +77,12 @@ int main(int argc, char **argv) {
     CHECK(g.width == 100 && g.height == 80 && g.x == 400 && g.y == 420);
     g = resize_geometry(start, 50, 50, 0, 0, 0, 0, 0);
     CHECK(g.width == 400 && g.height == 300);
+    g = resize_geometry(start, INT_MIN, INT_MIN, 5, 1, 1, 800, 600);
+    CHECK(g.width == 800 && g.height == 600 && g.x == -300 && g.y == -100);
+    g = resize_geometry(start, INT_MAX, INT_MAX, 10, 1, 1, 800, 600);
+    CHECK(g.width == 800 && g.height == 600);
+    g = placement_center((struct geometry){INT_MIN, INT_MIN, 10, 10}, INT_MAX, INT_MAX);
+    CHECK(g.x == INT_MIN && g.y == INT_MIN);
     struct wl_list windows;
     wl_list_init(&windows);
     CHECK(focus_next(&windows, NULL) == NULL);

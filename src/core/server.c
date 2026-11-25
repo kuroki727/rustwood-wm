@@ -1,5 +1,6 @@
 #include "server.h"
 #include "log.h"
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,9 +10,15 @@
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_subcompositor.h>
-void listen(struct wl_signal *signal, struct wl_listener *listener, wl_notify_func_t callback) {
+void rw_listen(struct wl_signal *signal, struct wl_listener *listener, wl_notify_func_t callback) {
     listener->notify = callback;
     wl_signal_add(signal, listener);
+}
+void rw_unlisten(struct wl_listener *listener) {
+    if (listener->link.next) {
+        wl_list_remove(&listener->link);
+        wl_list_init(&listener->link);
+    }
 }
 void server_fail(struct server *s, const char *message) {
     s->failed = true;
@@ -35,7 +42,9 @@ static void backend_destroyed(struct wl_listener *listener, void *data) {
     (void)data;
     struct server *s = wl_container_of(listener, s, backend_destroy);
     s->backend = NULL;
-    wl_list_remove(&s->backend_destroy.link);
+    rw_unlisten(&s->new_input);
+    rw_unlisten(&s->new_output);
+    rw_unlisten(&s->backend_destroy);
     if (!s->shutting_down) {
         log_msg(LOG_WARN, "backend disconnected");
         wl_display_terminate(s->display);
@@ -75,7 +84,7 @@ static void layout_changed(struct wl_listener *listener, void *data) {
         }
     }
 }
-bool server_init(struct server *s) {
+bool server_init(struct server *s, bool create_socket) {
     wl_list_init(&s->outputs);
     wl_list_init(&s->views);
     wl_list_init(&s->keyboards);
@@ -93,11 +102,11 @@ bool server_init(struct server *s) {
         log_msg(LOG_ERROR, "backend initialization failed");
         return false;
     }
-    listen(&s->backend->events.destroy, &s->backend_destroy, backend_destroyed);
+    rw_listen(&s->backend->events.destroy, &s->backend_destroy, backend_destroyed);
     s->renderer = wlr_renderer_autocreate(s->backend);
     if (!s->renderer || !wlr_renderer_init_wl_display(s->renderer, s->display))
         return false;
-    listen(&s->renderer->events.lost, &s->renderer_lost, renderer_lost);
+    rw_listen(&s->renderer->events.lost, &s->renderer_lost, renderer_lost);
     s->allocator = wlr_allocator_autocreate(s->backend, s->renderer);
     if (!s->allocator)
         return false;
@@ -113,47 +122,65 @@ bool server_init(struct server *s) {
     s->windows = wlr_scene_tree_create(&s->scene->tree);
     if (!s->scene_layout || !s->backgrounds || !s->windows)
         return false;
-    listen(&s->layout->events.change, &s->layout_change, layout_changed);
+    rw_listen(&s->layout->events.change, &s->layout_change, layout_changed);
     s->shell = wlr_xdg_shell_create(s->display, 3);
     if (!s->shell)
         return false;
-    listen(&s->shell->events.new_toplevel, &s->new_toplevel, toplevel_new);
-    listen(&s->shell->events.new_popup, &s->new_popup, popup_new);
+    rw_listen(&s->shell->events.new_toplevel, &s->new_toplevel, toplevel_new);
+    rw_listen(&s->shell->events.new_popup, &s->new_popup, popup_new);
     if (!input_init(s))
         return false;
-    listen(&s->backend->events.new_output, &s->new_output, output_new);
-    listen(&s->backend->events.new_input, &s->new_input, input_new);
-    /* Explicit unique socket, never inherited from the parent compositor. */
-    const char *runtime = getenv("XDG_RUNTIME_DIR");
-    struct stat st;
-    if (!runtime || stat(runtime, &st) != 0 || !S_ISDIR(st.st_mode) ||
-        access(runtime, W_OK | X_OK) != 0) {
-        log_msg(LOG_ERROR, "XDG_RUNTIME_DIR must name an accessible runtime directory");
-        return false;
-    }
-    bool bound = false;
-    for (unsigned i = 0; i < 100; i++) {
-        snprintf(s->socket, sizeof(s->socket), "rustwood-%ld-%u", (long)getpid(), i);
-        if (wl_display_add_socket(s->display, s->socket) == 0) {
-            bound = true;
-            break;
+    rw_listen(&s->backend->events.new_output, &s->new_output, output_new);
+    rw_listen(&s->backend->events.new_input, &s->new_input, input_new);
+    if (create_socket) {
+        /* Explicit unique socket, never inherited from the parent compositor. */
+        const char *runtime = getenv("XDG_RUNTIME_DIR");
+        struct stat st;
+        if (!runtime || stat(runtime, &st) != 0 || !S_ISDIR(st.st_mode) ||
+            access(runtime, W_OK | X_OK) != 0) {
+            log_msg(LOG_ERROR, "XDG_RUNTIME_DIR must name an accessible runtime directory");
+            return false;
         }
-    }
-    if (!bound) {
-        log_msg(LOG_ERROR, "cannot create Wayland socket (check XDG_RUNTIME_DIR)");
-        return false;
+        bool bound = false;
+        for (unsigned i = 0; i < 100; i++) {
+            snprintf(s->socket, sizeof(s->socket), "rustwood-%ld-%u", (long)getpid(), i);
+            if (wl_display_add_socket(s->display, s->socket) == 0) {
+                bound = true;
+                break;
+            }
+            if (errno != EADDRINUSE && errno != EAGAIN)
+                break;
+        }
+        if (!bound) {
+            log_msg(LOG_ERROR, "cannot create Wayland socket (check XDG_RUNTIME_DIR)");
+            return false;
+        }
     }
     if (!wlr_backend_start(s->backend) || s->failed) {
         log_msg(LOG_ERROR, "backend start failed");
         return false;
     }
-    log_msg(LOG_INFO, "WAYLAND_DISPLAY=%s", s->socket);
+    if (create_socket)
+        log_msg(LOG_INFO, "WAYLAND_DISPLAY=%s", s->socket);
     return true;
 }
 void server_finish(struct server *s) {
     s->shutting_down = true;
     if (s->display)
         wl_display_destroy_clients(s->display);
+    rw_unlisten(&s->new_input);
+    rw_unlisten(&s->new_output);
+    rw_unlisten(&s->new_toplevel);
+    rw_unlisten(&s->new_popup);
+    rw_unlisten(&s->motion);
+    rw_unlisten(&s->motion_absolute);
+    rw_unlisten(&s->button);
+    rw_unlisten(&s->axis);
+    rw_unlisten(&s->frame);
+    rw_unlisten(&s->request_cursor);
+    rw_unlisten(&s->request_selection);
+    rw_unlisten(&s->layout_change);
+    rw_unlisten(&s->renderer_lost);
     if (s->backend) {
         wlr_backend_destroy(s->backend);
         s->backend = NULL;

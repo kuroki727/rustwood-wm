@@ -6,6 +6,26 @@
 #include <unistd.h>
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_pointer.h>
+void keyboard_focus(struct server *s, struct wlr_surface *surface) {
+    struct wlr_keyboard *wlr = wlr_seat_get_keyboard(s->seat);
+    struct wlr_keyboard_modifiers mods = {0};
+    uint32_t codes[WLR_KEYBOARD_KEYS_CAP];
+    size_t count = 0;
+    struct keyboard *owner = NULL, *kb;
+    wl_list_for_each(kb, &s->keyboards, link) if (kb->wlr == wlr) {
+        owner = kb;
+        break;
+    }
+    if (wlr) {
+        mods = wlr->modifiers;
+        for (size_t i = 0; i < wlr->num_keycodes; i++) {
+            uint32_t code = wlr->keycodes[i];
+            if (!owner || code >= KEY_CNT || !owner->consumed[code])
+                codes[count++] = code;
+        }
+    }
+    wlr_seat_keyboard_notify_enter(s->seat, surface, codes, count, &mods);
+}
 static void modifiers(struct wl_listener *listener, void *data) {
     (void)data;
     struct keyboard *kb = wl_container_of(listener, kb, modifiers);
@@ -83,6 +103,8 @@ static void key(struct wl_listener *listener, void *data) {
                 continue;
             for (int j = 0; j < n; j++)
                 if (xkb_keysym_to_lower(syms[j]) == xkb_keysym_to_lower(b->sym)) {
+                    if (e->keycode < KEY_CNT)
+                        kb->consumed[e->keycode] = true;
                     action_run(s, b->action);
                     handled = true;
                     break;
@@ -144,15 +166,13 @@ void input_new(struct wl_listener *listener, void *data) {
         xkb_keymap_unref(map);
         xkb_context_unref(ctx);
         wlr_keyboard_set_repeat_info(kb->wlr, 25, 600);
-        listen(&kb->wlr->events.modifiers, &kb->modifiers, modifiers);
-        listen(&kb->wlr->events.key, &kb->key, key);
-        listen(&device->events.destroy, &kb->destroy, destroy);
+        rw_listen(&kb->wlr->events.modifiers, &kb->modifiers, modifiers);
+        rw_listen(&kb->wlr->events.key, &kb->key, key);
+        rw_listen(&device->events.destroy, &kb->destroy, destroy);
         wl_list_insert(&s->keyboards, &kb->link);
         wlr_seat_set_keyboard(s->seat, kb->wlr);
         if (s->focused)
-            wlr_seat_keyboard_notify_enter(s->seat, s->focused->xdg->base->surface,
-                                           kb->wlr->keycodes, kb->wlr->num_keycodes,
-                                           &kb->wlr->modifiers);
+            keyboard_focus(s, s->focused->xdg->base->surface);
     }
     capabilities(s);
 }

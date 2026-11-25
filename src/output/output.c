@@ -84,9 +84,9 @@ void output_new(struct wl_listener *listener, void *data) {
         return;
     }
     wlr_scene_node_set_position(&o->background->node, box.x, box.y);
-    listen(&wlr->events.frame, &o->frame, frame);
-    listen(&wlr->events.request_state, &o->request_state, request_state);
-    listen(&wlr->events.destroy, &o->destroy, destroy);
+    rw_listen(&wlr->events.frame, &o->frame, frame);
+    rw_listen(&wlr->events.request_state, &o->request_state, request_state);
+    rw_listen(&wlr->events.destroy, &o->destroy, destroy);
     wl_list_insert(&s->outputs, &o->link);
     log_msg(LOG_INFO, "output enabled: %s", wlr->name);
 }

@@ -1,118 +1,200 @@
-# Validation record — 2026-11-25
+# Rustwood WM — Phase 1.1: отчёт проверки foundation
 
-This is a partial implementation/validation record, **not a completed MVP signoff**.
-The complete compositor could not be compiled because the host has no wlroots
-package, library or headers. No compositor process has been launched, even
-headless. GUI behavior and full resource lifetime correctness remain unverified.
+Работа выполнена в `develop/compositor-foundation` поверх `3895216`.
+Системные пакеты теперь доступны. Полный композитор собран GCC и Clang,
+ядро запускается и выполняет headless-рендеринг. **Полная готовность MVP ещё
+не подтверждена:** sandbox не позволяет выполнить реальный Wayland client/server
+обмен, а LeakSanitizer аварийно завершается. Интерактивного GUI-запуска не было.
 
-## Environment
+## Окружение и совместимость API
 
-- Arch Linux on the existing T470 development environment; parent session Niri.
-- GCC 16.2.1; Clang 23.1.5; Meson 1.12.1; Ninja 1.13.2.
-- wayland-server/client and scanner 1.26.0; xkbcommon 1.13.2; pkg-config 3.0.10.
-- Kitty 0.50.0-1 installed.
-- wlroots: **not installed**. Arch package database advertises
-  `wlroots0.20 0.20.2-1`; Meson targets its `wlroots-0.20` API.
-- wayland-protocols: **not installed**. A cached 1.49-1 package was extracted
-  only into the ignored project-local `local/protocols` directory to compile
-  the standalone smoke client. System package database advertises 1.50-1.
-- TOML: unmodified vendored tomlc99, MIT. Exact Git blob identifiers are in
-  `third_party/tomlc99/README.rustwood`.
+| Компонент | Фактическая версия |
+| --- | --- |
+| wlroots / пакет Arch | pkg-config `wlroots-0.20` 0.20.2 / `wlroots0.20 0.20.2-1` |
+| wayland-protocols | 1.50 / пакет 1.50-1 |
+| Wayland server, client, scanner | 1.26.0 |
+| xkbcommon | 1.13.2 |
+| GCC | 16.2.1 |
+| Clang | 23.1.5 |
+| Meson / Ninja | 1.12.1 / 1.13.2 |
+| Стандарт проекта | C17 |
 
-Network downloads from the command environment fail DNS resolution. No sudo,
-package installation, environment/session registration or global installation
-was attempted. The user was given the missing-package command:
+Проверка выполнена по установленным заголовкам `/usr/include/wlroots-0.20`,
+фактической линковкой и исполнением headless-кода. Все compositor-модули,
+тестовый клиент и harness компилируются с `-Wall -Wextra -Wpedantic -Werror`.
+Отключения предупреждений, подмены wlroots или обхода проверок peer credentials нет.
+Системные библиотеки остаются библиотеками Arch; sanitizer-инструментация
+применяется к исходникам проекта и включённому TOML-парсеру.
 
-```sh
-sudo pacman -S --needed wlroots0.20 wayland-protocols
-```
+## Исправления и ревью владения
 
-The implementation was checked against the upstream API documentation at
-https://wlroots.pages.freedesktop.org/wlroots/ while drafting. This is not a
-substitute for verifying the actual installed 0.20.2 headers and linking/running.
+1. **Подписки при уничтожении backend.** Первый настоящий smoke-запуск обнаружил
+   SIGABRT в `wlr_backend_finish`: список подписчиков `new_input` оставался
+   непустым. Теперь подписки верхнего уровня явно снимаются до уничтожения их
+   владельцев. Обработчик внешнего уничтожения backend также отсоединяет
+   `new_input`, `new_output` и собственную destroy-подписку. `rw_unlisten`
+   допускает частичную инициализацию и повторное снятие.
+2. **Конфликт с libc.** Глобальный helper `listen` переименован в `rw_listen`.
+   Старое имя конфликтовало с декларацией POSIX `listen(int,int)` при подключении
+   `sys/socket.h` и создавало риск перехвата одноимённого символа libc.
+3. **Socket errors.** Новые имена сокета пробуются только при конфликте адреса/
+   блокировки. При EPERM и других неповторяемых ошибках запуск прекращается
+   сразу, вместо ста одинаковых попыток.
+4. **Popup scene lifetime.** Popup wrapper наблюдает уничтожение своего scene
+   node, обнуляет scene pointer и `xdg_surface.data`, освобождает ещё живое дерево
+   при уничтожении роли. Это покрывает оба порядка: сначала protocol object либо
+   сначала родительское scene tree. При ошибке выделения wrapper дерево очищается.
+   Этот код прошёл ревью и компиляцию; протокольный runtime-путь остаётся непроверенным.
+5. **Keyboard enter.** Список нажатых клавиш при смене фокуса фильтруется от
+   перехваченных compositor shortcuts. Перехват отмечается до действия, которое
+   может переключить фокус. Это предотвращает передачу клиенту клавиши, отпускание
+   которой композитор затем поглотит. Wire-проверка требует разрешённых клиентов.
 
-## Builds and tests actually performed
+6. **Переполнение геометрии.** Дополнительный граничный тест воспроизвёл
+   UBSan error при отрицании `INT_MIN` в resize. Расчёты размеров/центровки
+   переведены на 64-битные промежуточные значения, координаты ограничиваются
+   диапазоном `int`. Дельты указателя проверяются до преобразования из `double`.
+   Тесты `INT_MIN`/`INT_MAX` включены в постоянный набор; после исправления UBSan
+   проходит. Новых placement или resize-возможностей это не добавляет.
 
-| Check | Scope | Result |
-| --- | --- | --- |
-| GCC Debug | config, geometry, focus policy, vendored TOML, unit runner | PASS, strict warnings |
-| GCC Release | same modules | PASS, strict warnings |
-| Clang Debug | same modules | PASS, strict warnings |
-| UBSan | same modules | PASS, no reported UB |
-| ASan + UBSan | same modules | Built; test FAIL/SIGABRT in LeakSanitizer initialization/finalization |
-| Unit tests | latest source, each successful build above | 605 checks pass |
-| Smoke client GCC | actual Wayland client, generated xdg protocol | Compiles with -Wall -Wextra -Wpedantic -Werror |
-| Smoke client Clang | same | Compiles with the same strict warnings |
-| Shell launcher/validation scripts | sh -n | PASS |
-| Python launcher/smoke scripts | py_compile | PASS |
-| Launcher mock | own non-GUI mock child | PASS: forced Wayland, parent display retained, inherited socket FD unset, PID/log files, SIGTERM forwarding |
-| Complete compositor GCC Debug | Meson setup | BLOCKED: dependency wlroots-0.20 not found |
-| Complete compositor Release/Clang/sanitizers | all depend on missing headers/library | BLOCKED; not executed |
-| Headless integration | prepared Python harness + real xdg/shm client | NOT RUN: compositor unavailable |
-| Nested GUI/manual input | manual-only checklist | NOT RUN |
+Основной порядок cleanup сохранён: пометить shutdown, отключить клиентов,
+снять серверные подписки, уничтожить backend с выходами/вводом, cursor manager/
+cursor, scene/layout, allocator/renderer, signal sources и display. View wrappers
+владеют своими scene wrappers; протокольные объекты принадлежат wlroots. Unmap
+сбрасывает заимствованные focus/grab pointers, shutdown подавляет выбор следующего
+фокуса. Корректность всех путей с живыми xdg-объектами нельзя считать доказанной
+без оставшегося клиентского прогона и проверки утечек.
 
-The failing sanitizer log says:
+Новых пользовательских функций, CLI-режимов и протоколов не добавлено. Core
+скомпонован в локальную static library, чтобы тесты и executable использовали
+те же объектные файлы. Внутренний флаг `server_init(..., create_socket)` позволяет
+harness не открывать listening socket; основной CLI всегда передаёт `true`.
+Тестовый control FD существует только между harness и тестовым клиентом.
+
+## Полная матрица сборки и тестов
+
+Последний полный прогон: `local/validation/run-lN1ZHW/`.
+Каждая сборка содержит основной binary, общий core, unit runner, реальный
+Wayland smoke-client и headless-driver.
+
+| Вариант | Сборка | Unit | Headless lifecycle | Launcher | Реальные клиенты |
+| --- | --- | --- | --- | --- | --- |
+| GCC Debug | PASS | PASS, 608 проверок | PASS | PASS | 2 SKIP: sandbox |
+| GCC Release | PASS | PASS, 608 проверок | PASS | PASS | 2 SKIP: sandbox |
+| Clang Debug | PASS | PASS, 608 проверок | PASS | PASS | 2 SKIP: sandbox |
+| GCC UBSan | PASS | PASS | PASS | PASS | 2 SKIP: sandbox |
+| GCC ASan | PASS | FAIL: LSan fatal | FAIL: LSan fatal в дочернем процессе | FAIL: LSan fatal в real CLI | FAIL/заблокировано средой |
+| GCC LeakSanitizer отдельно | PASS | FAIL: LSan fatal | FAIL: LSan fatal в дочернем процессе | FAIL: LSan fatal в real CLI | FAIL/заблокировано средой |
+
+Для каждого из четырёх успешных вариантов Meson сообщает **3 OK, 2 SKIP, 0 FAIL**.
+Для ASan и standalone LSan — **5 FAIL**, полного успешного sanitizer-прогона нет.
+Скрипт `validate.sh` возвращает ненулевой код из-за этих ошибок и сохраняет все
+результаты; он больше не прекращает матрицу на первом неуспешном варианте.
+
+Диагностика sanitizer:
 
 ```text
 LeakSanitizer has encountered a fatal error.
 HINT: LeakSanitizer does not work under ptrace (strace, gdb, etc)
 ```
 
-This is a failed/incomplete sanitizer run. Leak detection was not disabled and
-it must be repeated in an environment where LeakSanitizer can inspect processes.
-No blanket memory-safety or leak-free claim is made. Logs remain in
-`build-policy*/meson-logs/testlog.txt`; full setup failure is recorded in
-`build-debug/meson-logs/meson-log.txt`.
+Standalone LSan выходит с кодом 23, ASan с LSan завершается SIGABRT. Ошибка
+воспроизводится даже для `rustwood-wm --help`. Leak detection не отключалась.
+По этим результатам нельзя утверждать, что утечек нет или ASan пройден.
 
-Unit coverage includes absent optional/explicit files, broken TOML, scalar/table
-type substitutions, invalid booleans/colors/placement/bindings, unknown keys,
-case-equivalent bindings, malformed modifier strings, transactional preservation
-of the old config on error, actual configured values, 100 load/free cycles,
-centering with negative output coordinates and oversized windows, min/max resize
-constraints, edge anchoring, focus wraparound, unmapped-window skipping and
-removing the active focus candidate.
+Дополнительно прошли `sh -n`, `python3 -m py_compile`, `git diff --check`, реальные
+CLI-вызовы `--version` и `--config config/default.toml --check-config`.
 
-Issues found and corrected during testing/review: a null-table lookup when
-`[input]` was absent, permissive hexadecimal scanning, malformed binding prefix/
-suffix acceptance, a delimiter ambiguity in schema-key validation, an all-unmapped
-focus loop, and unmatched releases from compositor pointer bindings. These fixes
-are not evidence that unexecuted compositor paths are correct.
+## Что фактически выполнено без GUI
 
-## Prepared integration coverage, still pending
+**Unit:** валидная и повреждённая TOML-конфигурация, отсутствие необязательного/
+явного файла, неверные типы/цвета/placement/bindings, unknown keys, неизменность
+старого config при ошибке, 100 load/free циклов; центровка, отрицательные координаты,
+oversized окна, INT_MIN/INT_MAX, min/max resize и якорные края; циклический выбор mapped-окон,
+пропуск unmapped и удаление активного кандидата.
 
-`tests/smoke.py` restricts the compositor to headless/pixman with a fresh private
-runtime directory. It checks CLI/config failures, invalid backend selection,
-inaccessible socket runtime path, repeated SIGINT/SIGTERM shutdown and socket
-cleanup. `tests/client.c` creates real shared-memory xdg windows and popups,
-waits for frame callbacks, checks activation transfer/restoration when the active
-window is destroyed, submits invalid interactive serials and repeats unmap/remap
-and create/destroy cycles. Meson registers this as `headless-smoke` only when the
-complete compositor is enabled. This suite has not yet been executed.
+**Headless lifecycle:** пять полных init/run/finish циклов с настоящими wlroots
+headless backend, pixman renderer, allocator, scene, seat, cursor и xdg-shell.
+Проверяются buffer commits и чтение пикселя framebuffer: фон действительно
+`#181614`. В каждом цикле создаётся дополнительный headless output, применяется
+request-state resize 800×600 → 640×480 и выход уничтожается. Выполнены 15 циклов
+создания/снятия synthetic keyboard и pointer через реальные input handlers,
+включая XKB и передачу событий seat. Event loop завершается настоящими SIGINT и
+SIGTERM. Тестовые таймеры ограничивают прогон, production-код не содержит polling.
 
-Valid interactive move/resize, real keyboard/mouse focus, terminal display
-isolation, popup input/grabs, output hotplug/scaling and client size negotiation
-require the [manual checklist](manual-testing.md). ASan must cover full lifecycle
-and client tests before accepting resource ownership as verified.
+**Spawn isolation:** настоящий `ACT_TERMINAL` запускает отдельный process через
+fork/exec/setsid. Проверены дочерний `WAYLAND_DISPLAY`, удаление `DISPLAY`,
+`WAYLAND_SOCKET` и IPC-переменных Niri/Sway/Hyprland, XDG desktop/session values,
+отдельная session и SIGCHLD reaping. Родительское окружение не меняется. В этом
+тесте socket name контрольный; реальное подключение приложения ещё не проверено.
 
-## Resume the validation gate
+**Nested launcher:** собственный mock child подтверждает принудительные
+`WLR_BACKENDS=wayland`, `WLR_WL_OUTPUTS=1`, сохранение parent display для backend,
+удаление унаследованного socket FD, PID/log/exit-status файлы и адресную передачу
+SIGINT/SIGTERM. Реальный binary запускается через launcher только с `--help`,
+до создания backend. Nested GUI не открывался.
 
-After the dependency installation, first check the installed versions and finish
-API/compiler fixes rather than interpreting the sources as already validated:
+**Ошибки запуска:** выполнены CLI/config failure cases, неверный backend,
+неверный renderer, отсутствующий runtime directory и отказ при создании сокета.
+После исправления cleanup завершается с exit 1, без прежнего wlroots assertion.
+
+## Реальные Wayland-клиенты: блокировки и оставшаяся работа
+
+Обычный socket smoke сталкивается с `bind(AF_UNIX): EPERM`. Альтернативный
+socketpair разрешён, но `getsockopt(SO_PEERCRED)` возвращает EPERM; вследствие
+этого настоящий `wl_client_create` возвращает NULL. Credentials не подменялись,
+security checks libwayland не отключались. Тесты явно завершаются SKIP (77) при
+подтверждённом запрете среды; другие ошибки остаются ошибками тестов.
+
+`headless-paired` и `tests/client.c` подготовлены и скомпилированы для:
+
+- Реальных xdg map/unmap/remap/destroy, frame callbacks и повторных циклов.
+- Focus activation, stacking и scene hit testing, переключения и восстановления
+  фокуса после уничтожения активного окна.
+- Super+mouse move/resize, min/max configure, client-initiated move/resize с
+  настоящим button serial, отказа неверным serial.
+- Popup configure/map, scene hit testing, удаления и закрытия окна по xdg close.
+- Уничтожения окна во время grab и завершения сервера с живыми окнами и popup.
+
+**Этот набор ещё не прошёл runtime-валидацию.** Компиляция harness не доказывает
+корректность его ожиданий и client-facing кода. До прохождения набора остаются
+непроверенными реальные xdg lifetimes, focus/stacking, интерактивные операции,
+popup input/grabs, shutdown с подключёнными клиентами и подключение Kitty к
+новому socket. Нативный GPU renderer, nested output и физический ввод тоже
+ожидают ручной проверки. Запреты sandbox не обходились.
+
+## Команды продолжения и первого ручного запуска
+
+Сначала из своего обычного терминала, вне ограниченной командной среды,
+выполнить только неинтерактивные тесты:
 
 ```sh
 cd ~/Projects/rustwood-wm
-pkg-config --modversion wlroots-0.20 wayland-protocols
 ./scripts/validate.sh
 ```
 
-That script does not open GUI windows. Only after the full build and non-GUI
-checks succeed, manually run:
+Проверить все FAIL/SKIP и сохранить напечатанный путь логов. Отдельно прогнать
+клиентский набор можно так (только headless, без GUI):
 
 ```sh
-./build-debug/rustwood-wm --config config/default.toml --check-config
+meson test -C build-debug headless-paired headless-smoke --print-errorlogs
+```
+
+Для первого ручного запуска внутри существующей Niri-сессии:
+
+```sh
+cd ~/Projects/rustwood-wm
+./build-debug/rustwood-wm --config "$PWD/config/default.toml" --check-config
 ./scripts/run-nested.sh --debug
 ```
 
-No parent-session settings or third-party repositories were changed. The Git
-branch is `develop/compositor-foundation`. Nothing was pushed, published,
-tagged or released.
+Launcher печатает точный PID и путь `local/nested/session-*/compositor.log`.
+Завершение: **Ctrl+C в терминале launcher**, **Super+Shift+Q внутри Rustwood**
+или `kill -TERM PID` с напечатанным PID. Не использовать завершение по имени
+процесса. Следовать [ручному чеклисту](manual-testing.md). Если Niri перехватывает
+Super-комбинации, использовать только отдельный config внутри проекта, без
+редактирования конфигурации родительской сессии.
+
+Niri, Island, Chroma, пользовательские конфигурации, службы и автозагрузка не
+изменялись. Пакеты не устанавливались агентом. Никакой интерактивный GUI, DRM
+session, глобальная установка, публикация или релиз не выполнялись.

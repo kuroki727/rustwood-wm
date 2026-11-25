@@ -4,10 +4,13 @@ Rustwood is an independent, floating-first Wayland compositor written in C17
 with wlroots. Phase 1 establishes a small compositor foundation for a future
 configurable desktop. It is not a fork of another window manager.
 
-**Development status:** compositor sources are present, but the complete binary
-has not yet been built or run in this environment because wlroots is missing.
-Do not treat this checkout as a verified MVP. See [validation](docs/validation.md).
-Interactive nested testing has not been performed.
+**Development status:** the full compositor builds with GCC Debug/Release and
+Clang against installed wlroots 0.20.2. Headless initialization, pixel rendering,
+output/input lifecycle, signal shutdown, spawning and launcher tests pass,
+including UBSan. Real-client tests are blocked here by sandbox restrictions on
+Unix `bind()` and `SO_PEERCRED`; ASan/LSan runs fail in LeakSanitizer with its
+ptrace diagnostic. No interactive nested testing has been performed. This is
+not a complete MVP signoff. See [validation](docs/validation.md).
 
 The design favors explicit resource ownership, small modules, event-driven
 operation, validated configuration and a limited dependency set. Future Lua,
@@ -44,9 +47,16 @@ meson compile -C build-release
 ```
 
 Warnings are errors in project code. `scripts/validate.sh` builds GCC debug,
-GCC release, Clang when available, ASan and UBSan variants and runs their tests.
-It stops on failure, including sanitizer environment failures. It launches only
-the private headless backend, never a nested GUI or DRM session.
+GCC release, Clang when available, ASan, UBSan and standalone LeakSanitizer
+variants and runs their tests. It collects all build/test results, saves logs in
+`local/validation/run-*` and returns nonzero if any suite fails. Environment
+restrictions appear as explicit skips or sanitizer failures, never silent passes.
+It launches only the headless backend and launcher mocks, never a nested GUI or
+DRM session. `headless-lifecycle` shares the actual compositor object files;
+`headless-paired` uses a real xdg client over preconnected socketpairs, with a
+separate test control FD that is never exposed by the production compositor.
+Run the complete suite from your own terminal outside the restricted command
+sandbox before the first GUI trial.
 For policy/configuration tests without wlroots:
 
 ```sh
@@ -145,7 +155,7 @@ The sources implement floating xdg toplevels and popups, scene-based rendering,
 click/optional pointer focus, activation and raising, initial centering,
 interactive move/resize, client serial validation, minimum/maximum resize limits,
 keyboard/pointer forwarding, clipboard selection, output lifecycle, signals and
-explicit shutdown. These GUI behaviors still require actual build and runtime
+explicit shutdown. Client-facing window behavior still requires successful real-client and GUI
 validation; see the status above.
 
 There are no workspaces, tiling, fullscreen/maximize modes, decorations,

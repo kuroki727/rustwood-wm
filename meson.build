@@ -31,10 +31,9 @@ if get_option('compositor')
         output: 'xdg-shell-protocol.h',
         command: [scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
     )
-    compositor = executable(
-        'rustwood-wm',
+    compositor_core = static_library(
+        'rustwood-core',
         [
-            'src/main.c',
             'src/core/server.c',
             'src/output/output.c',
             'src/window/view.c',
@@ -45,9 +44,24 @@ if get_option('compositor')
         ],
         include_directories: inc,
         dependencies: [wlr, wayland, xkb],
-        link_with: [policy, toml],
+        c_args: ['-DWLR_USE_UNSTABLE'],
+    )
+    compositor = executable(
+        'rustwood-wm',
+        ['src/main.c', xdg_header],
+        include_directories: inc,
+        dependencies: [wlr, wayland, xkb],
+        link_with: [compositor_core, policy, toml],
         c_args: ['-DWLR_USE_UNSTABLE'],
         install: false,
+    )
+    harness = executable(
+        'headless-driver',
+        ['tests/headless.c', xdg_header],
+        include_directories: inc,
+        dependencies: [wlr, wayland, xkb],
+        link_with: [compositor_core, policy, toml],
+        c_args: ['-DWLR_USE_UNSTABLE'],
     )
     client_header = custom_target(
         'xdg-shell-client-header',
@@ -66,7 +80,15 @@ if get_option('compositor')
         ['tests/client.c', client_header, client_code],
         dependencies: dependency('wayland-client'),
     )
+    test('headless-lifecycle', harness, args: ['--lifecycle'], timeout: 30)
+    test('headless-paired', harness, args: [client], timeout: 60)
     python = find_program('python3')
+    test(
+        'nested-launcher',
+        python,
+        args: [files('tests/launcher.py'), compositor],
+        timeout: 20,
+    )
     test(
         'headless-smoke',
         python,

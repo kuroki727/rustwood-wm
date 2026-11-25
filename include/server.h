@@ -65,11 +65,14 @@ struct server {
     struct wl_listener motion, motion_absolute, button, axis, frame;
     struct wl_listener request_cursor, request_selection;
 };
-void listen(struct wl_signal *signal, struct wl_listener *listener, wl_notify_func_t callback);
+void rw_listen(struct wl_signal *signal, struct wl_listener *listener, wl_notify_func_t callback);
+void rw_unlisten(struct wl_listener *listener);
 void server_fail(struct server *s, const char *message);
-bool server_init(struct server *s);
+/* Tests may attach preconnected wl_client FDs instead of binding a socket. */
+bool server_init(struct server *s, bool create_socket);
 void server_finish(struct server *s);
 void output_new(struct wl_listener *listener, void *data);
+void keyboard_focus(struct server *s, struct wlr_surface *surface);
 void input_new(struct wl_listener *listener, void *data);
 bool input_init(struct server *s);
 void toplevel_new(struct wl_listener *listener, void *data);

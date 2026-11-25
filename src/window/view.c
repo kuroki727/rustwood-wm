@@ -12,14 +12,7 @@ void view_focus(struct view *v) {
     s->focused = v;
     wlr_scene_node_raise_to_top(&v->tree->node);
     wlr_xdg_toplevel_set_activated(v->xdg, true);
-    struct wlr_keyboard *kb = wlr_seat_get_keyboard(s->seat);
-    if (kb)
-        wlr_seat_keyboard_notify_enter(s->seat, v->xdg->base->surface, kb->keycodes,
-                                       kb->num_keycodes, &kb->modifiers);
-    else {
-        struct wlr_keyboard_modifiers mods = {0};
-        wlr_seat_keyboard_notify_enter(s->seat, v->xdg->base->surface, NULL, 0, &mods);
-    }
+    keyboard_focus(s, v->xdg->base->surface);
 }
 void view_cycle(struct server *s) {
     struct focus_node *next = focus_next(&s->views, s->focused ? &s->focused->focus : NULL);
@@ -183,19 +176,20 @@ void toplevel_new(struct wl_listener *listener, void *data) {
     v->tree->node.data = v;
     xdg->base->data = v->tree;
     wl_list_insert(s->views.prev, &v->focus.link);
-    listen(&xdg->base->surface->events.map, &v->map, mapped);
-    listen(&xdg->base->surface->events.unmap, &v->unmap, unmapped);
-    listen(&xdg->base->surface->events.commit, &v->commit, commit);
-    listen(&xdg->events.destroy, &v->destroy, destroyed);
-    listen(&xdg->events.request_move, &v->move, move);
-    listen(&xdg->events.request_resize, &v->resize, resize);
-    listen(&xdg->events.request_maximize, &v->maximize, maximize);
-    listen(&xdg->events.request_fullscreen, &v->fullscreen, fullscreen);
+    rw_listen(&xdg->base->surface->events.map, &v->map, mapped);
+    rw_listen(&xdg->base->surface->events.unmap, &v->unmap, unmapped);
+    rw_listen(&xdg->base->surface->events.commit, &v->commit, commit);
+    rw_listen(&xdg->events.destroy, &v->destroy, destroyed);
+    rw_listen(&xdg->events.request_move, &v->move, move);
+    rw_listen(&xdg->events.request_resize, &v->resize, resize);
+    rw_listen(&xdg->events.request_maximize, &v->maximize, maximize);
+    rw_listen(&xdg->events.request_fullscreen, &v->fullscreen, fullscreen);
 }
 struct popup {
     struct server *server;
     struct wlr_xdg_popup *xdg;
-    struct wl_listener commit, destroy, reposition;
+    struct wlr_scene_tree *tree;
+    struct wl_listener commit, destroy, reposition, tree_destroy;
 };
 static void popup_position(struct popup *p) {
     struct wlr_xdg_surface *root = wlr_xdg_surface_try_from_wlr_surface(p->xdg->parent);
@@ -226,9 +220,19 @@ static void popup_reposition(struct wl_listener *listener, void *data) {
     struct popup *p = wl_container_of(listener, p, reposition);
     popup_position(p);
 }
+static void popup_tree_destroy(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct popup *p = wl_container_of(listener, p, tree_destroy);
+    rw_unlisten(&p->tree_destroy);
+    p->tree = NULL;
+    p->xdg->base->data = NULL;
+}
 static void popup_destroy(struct wl_listener *listener, void *data) {
     (void)data;
     struct popup *p = wl_container_of(listener, p, destroy);
+    if (p->tree)
+        wlr_scene_node_destroy(&p->tree->node);
+    p->xdg->base->data = NULL;
     wl_list_remove(&p->commit.link);
     wl_list_remove(&p->destroy.link);
     wl_list_remove(&p->reposition.link);
@@ -249,12 +253,16 @@ void popup_new(struct wl_listener *listener, void *data) {
     xdg->base->data = tree;
     struct popup *p = calloc(1, sizeof(*p));
     if (!p) {
+        xdg->base->data = NULL;
+        wlr_scene_node_destroy(&tree->node);
         wl_client_post_no_memory(wl_resource_get_client(xdg->resource));
         return;
     }
     p->server = s;
     p->xdg = xdg;
-    listen(&xdg->base->surface->events.commit, &p->commit, popup_commit);
-    listen(&xdg->events.destroy, &p->destroy, popup_destroy);
-    listen(&xdg->events.reposition, &p->reposition, popup_reposition);
+    p->tree = tree;
+    rw_listen(&tree->node.events.destroy, &p->tree_destroy, popup_tree_destroy);
+    rw_listen(&xdg->base->surface->events.commit, &p->commit, popup_commit);
+    rw_listen(&xdg->events.destroy, &p->destroy, popup_destroy);
+    rw_listen(&xdg->events.reposition, &p->reposition, popup_reposition);
 }

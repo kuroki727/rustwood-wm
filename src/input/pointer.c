@@ -1,7 +1,14 @@
 #include "server.h"
+#include <limits.h>
+#include <math.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_pointer.h>
 #include <wlr/util/edges.h>
+static int pointer_delta(double delta) {
+    if (isnan(delta))
+        return 0;
+    return delta <= INT_MIN ? INT_MIN : delta >= INT_MAX ? INT_MAX : (int)delta;
+}
 static uint32_t modifiers(struct server *s) {
     struct wlr_keyboard *kb = wlr_seat_get_keyboard(s->seat);
     return kb ? wlr_keyboard_get_modifiers(kb) & ~(WLR_MODIFIER_CAPS | WLR_MODIFIER_MOD2) : 0;
@@ -9,10 +16,11 @@ static uint32_t modifiers(struct server *s) {
 void pointer_update(struct server *s, uint32_t time) {
     if (s->grabbed) {
         struct view *v = s->grabbed;
-        int dx = (int)(s->cursor->x - s->grab_x), dy = (int)(s->cursor->y - s->grab_y);
+        int dx = pointer_delta(s->cursor->x - s->grab_x),
+            dy = pointer_delta(s->cursor->y - s->grab_y);
         if (s->grab_mode == ACT_MOVE)
-            wlr_scene_node_set_position(&v->tree->node, s->grab_geometry.x + dx,
-                                        s->grab_geometry.y + dy);
+            wlr_scene_node_set_position(&v->tree->node, coordinate_add(s->grab_geometry.x, dx),
+                                        coordinate_add(s->grab_geometry.y, dy));
         else {
             struct wlr_xdg_toplevel_state *state = &v->xdg->current;
             struct geometry g =
@@ -121,12 +129,12 @@ bool input_init(struct server *s) {
     if (!wlr_xcursor_manager_load(s->cursor_mgr, 1))
         return false;
     wlr_cursor_set_xcursor(s->cursor, s->cursor_mgr, "default");
-    listen(&s->cursor->events.motion, &s->motion, motion);
-    listen(&s->cursor->events.motion_absolute, &s->motion_absolute, absolute);
-    listen(&s->cursor->events.button, &s->button, button);
-    listen(&s->cursor->events.axis, &s->axis, axis);
-    listen(&s->cursor->events.frame, &s->frame, frame);
-    listen(&s->seat->events.request_set_cursor, &s->request_cursor, request_cursor);
-    listen(&s->seat->events.request_set_selection, &s->request_selection, request_selection);
+    rw_listen(&s->cursor->events.motion, &s->motion, motion);
+    rw_listen(&s->cursor->events.motion_absolute, &s->motion_absolute, absolute);
+    rw_listen(&s->cursor->events.button, &s->button, button);
+    rw_listen(&s->cursor->events.axis, &s->axis, axis);
+    rw_listen(&s->cursor->events.frame, &s->frame, frame);
+    rw_listen(&s->seat->events.request_set_cursor, &s->request_cursor, request_cursor);
+    rw_listen(&s->seat->events.request_set_selection, &s->request_selection, request_selection);
     return true;
 }
