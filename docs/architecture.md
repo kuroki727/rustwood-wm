@@ -68,6 +68,12 @@ output removal is otherwise handled without changing parent desktop settings.
 
 ## Windows and focus
 
+The xdg-shell global advertises v5, the minimum version for the already-defined
+WM capabilities metadata. Initial configuration checks the actual toplevel
+resource version before calling that setter. Clients bound at v1–v4 never take
+that path. The compositor does not call the bounds, tiled, suspended or
+constrained setters; raising the advertised version does not add those modes.
+
 Views are created for xdg toplevel objects before their first surface commit.
 Initial commits schedule an unconstrained floating size. Map centers the window
 on the output under the cursor and activates it. Unmap cancels interactive

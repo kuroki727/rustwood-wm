@@ -10,7 +10,9 @@ output/input lifecycle, signal shutdown, spawning and launcher tests pass,
 including UBSan. Real-client tests are blocked here by sandbox restrictions on
 Unix `bind()` and `SO_PEERCRED`; ASan/LSan runs fail in LeakSanitizer with its
 ptrace diagnostic. No interactive nested testing has been performed. This is
-not a complete MVP signoff. See [validation](docs/validation.md).
+not a complete MVP signoff. Phase 1.2 fixes xdg-shell version negotiation and
+smoke-test diagnostics; see [protocol validation](docs/protocol-compatibility.md)
+and the [earlier foundation record](docs/validation.md).
 
 The design favors explicit resource ownership, small modules, event-driven
 operation, validated configuration and a limited dependency set. Future Lua,
@@ -56,7 +58,10 @@ DRM session. `headless-lifecycle` shares the actual compositor object files;
 `headless-paired` uses a real xdg client over preconnected socketpairs, with a
 separate test control FD that is never exposed by the production compositor.
 Run the complete suite from your own terminal outside the restricted command
-sandbox before the first GUI trial.
+sandbox before the first GUI trial. The client version matrix binds v1–v5 and
+also requests v6/v7 (negotiating down to the advertised v5). The unsuffixed
+`headless-paired` test keeps the original v3 client; the other cases have version
+suffixes. Client failures and their log paths are printed by `validate.sh`.
 For policy/configuration tests without wlroots:
 
 ```sh

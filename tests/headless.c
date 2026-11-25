@@ -3,6 +3,7 @@
  * Unix socketpairs. No bind(), GUI backend or production test protocol. */
 #include "log.h"
 #include "server.h"
+#include "xdg-shell-protocol.h"
 #include <drm_fourcc.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -12,6 +13,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <wlr/backend/headless.h>
 #include <wlr/backend/multi.h>
@@ -27,6 +29,16 @@
             abort();                                                                               \
         }                                                                                          \
     } while (0)
+/* Keep the real wlroots call and its assertions. The link wrapper additionally
+ * rejects calling this API for an old bound resource, even if wlroots would
+ * silently filter the event because the global advertises a newer version. */
+uint32_t __real_wlr_xdg_toplevel_set_wm_capabilities(struct wlr_xdg_toplevel *, uint32_t);
+uint32_t __wrap_wlr_xdg_toplevel_set_wm_capabilities(struct wlr_xdg_toplevel *toplevel,
+                                                     uint32_t caps) {
+    CHECK(wl_resource_get_version(toplevel->resource) >=
+          XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION);
+    return __real_wlr_xdg_toplevel_set_wm_capabilities(toplevel, caps);
+}
 struct driver {
     struct server server;
     struct wlr_keyboard keyboard;
@@ -212,7 +224,33 @@ static int timeout(void *data) {
     wl_display_terminate(d->server.display);
     return 0;
 }
-static void run_client(const char *path, bool hold) {
+static void reap_client(struct driver *d) {
+    if (d->reaped)
+        return;
+    const struct timespec delay = {.tv_nsec = 20000000};
+    for (unsigned i = 0; i < 100; i++) {
+        pid_t result = waitpid(d->child, &d->status, WNOHANG);
+        CHECK(result >= 0 || errno == EINTR);
+        if (result == d->child) {
+            d->reaped = true;
+            return;
+        }
+        nanosleep(&delay, NULL);
+    }
+    fprintf(stderr, "driver: client did not exit after display teardown; killing PID %ld\n",
+            (long)d->child);
+    kill(d->child, SIGKILL);
+    for (unsigned i = 0; i < 100; i++) {
+        pid_t result = waitpid(d->child, &d->status, WNOHANG);
+        if (result == d->child) {
+            d->reaped = true;
+            break;
+        }
+        nanosleep(&delay, NULL);
+    }
+    CHECK(false); /* A hung client is a test failure, even when forcibly reaped. */
+}
+static void run_client(const char *path, bool hold, const char *version) {
     struct driver d = {0};
     config_defaults(&d.server.config);
     setenv("WLR_BACKENDS", "headless", 1);
@@ -241,7 +279,7 @@ static void run_client(const char *path, bool hold) {
         setenv("WAYLAND_SOCKET", fd, 1);
         snprintf(fd, sizeof(fd), "%d", control[1]);
         setenv("RUSTWOOD_TEST_CONTROL", fd, 1);
-        execl(path, path, hold ? "--hold" : "--driver", (char *)NULL);
+        execl(path, path, "--xdg-version", version, hold ? "--hold" : "--driver", (char *)NULL);
         perror("exec smoke client");
         _exit(127);
     }
@@ -263,8 +301,7 @@ static void run_client(const char *path, bool hold) {
     wlr_pointer_finish(&d.pointer);
     wlr_keyboard_finish(&d.keyboard);
     server_finish(&d.server);
-    if (!d.reaped)
-        CHECK(waitpid(d.child, &d.status, 0) == d.child);
+    reap_client(&d);
     CHECK(WIFEXITED(d.status) && WEXITSTATUS(d.status) == 0);
     CHECK(!hold || d.stopping);
 }
@@ -397,6 +434,16 @@ static void output_hotplug(struct server *s) {
     CHECK(wl_list_length(&s->outputs) == 1);
 }
 static void lifecycle(const char *self) {
+    /* Unknown WLR_RENDERER is nonfatal in wlroots: test fallback separately
+     * from pixman's CPU-readable pixel checks (fallback may select a GPU). */
+    struct server fallback = {0};
+    config_defaults(&fallback.config);
+    setenv("WLR_BACKENDS", "headless", 1);
+    setenv("WLR_HEADLESS_OUTPUTS", "1", 1);
+    setenv("WLR_RENDERER", "rustwood-invalid", 1);
+    CHECK(server_init(&fallback, false));
+    CHECK(fallback.renderer);
+    server_finish(&fallback);
     for (int i = 0; i < 5; i++) {
         struct driver d = {0};
         config_defaults(&d.server.config);
@@ -446,7 +493,7 @@ static void lifecycle(const char *self) {
 int main(int argc, char **argv) {
     if (argc == 1 && getenv("RUSTWOOD_TEST_SPAWN_FD"))
         return spawned_child();
-    CHECK(argc == 2);
+    CHECK(argc == 2 || argc == 3);
     log_init(false);
     if (!strcmp(argv[1], "--lifecycle")) {
         lifecycle(argv[0]);
@@ -470,8 +517,9 @@ int main(int argc, char **argv) {
         return 77;
     }
     CHECK(status == 0);
-    run_client(argv[1], false);
-    run_client(argv[1], true);
+    const char *version = argc == 3 ? argv[2] : "3";
+    run_client(argv[1], false, version);
+    run_client(argv[1], true, version);
     puts("paired headless lifecycle/input/scene/shutdown: OK");
     return 0;
 }

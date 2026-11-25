@@ -62,6 +62,7 @@ if get_option('compositor')
         dependencies: [wlr, wayland, xkb],
         link_with: [compositor_core, policy, toml],
         c_args: ['-DWLR_USE_UNSTABLE'],
+        link_args: ['-Wl,--wrap=wlr_xdg_toplevel_set_wm_capabilities'],
     )
     client_header = custom_target(
         'xdg-shell-client-header',
@@ -82,6 +83,14 @@ if get_option('compositor')
     )
     test('headless-lifecycle', harness, args: ['--lifecycle'], timeout: 30)
     test('headless-paired', harness, args: [client], timeout: 60)
+    foreach version : ['1', '2', '4', '5', '6', '7']
+        test(
+            'headless-paired-v' + version,
+            harness,
+            args: [client, version],
+            timeout: 60,
+        )
+    endforeach
     python = find_program('python3')
     test(
         'nested-launcher',

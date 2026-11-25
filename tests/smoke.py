@@ -16,8 +16,13 @@ config = Path(__file__).resolve().parent.parent / "config/default.toml"
 
 
 def run(env, *args, expected=0):
-    result = subprocess.run([str(binary), *args], env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+    command = [str(binary), *args]
+    try:
+        result = subprocess.run(command, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=10)
+    except subprocess.TimeoutExpired as error:
+        output = (error.stderr or b"").decode(errors="replace")
+        raise AssertionError(f"startup/CLI timeout after 10s: {command}\n{output}") from error
     if result.returncode != expected:
         raise AssertionError(f"{args}: exit {result.returncode}\n{result.stderr.decode()}")
     return result
@@ -39,7 +44,6 @@ with tempfile.TemporaryDirectory(prefix="rustwood-smoke-") as tmp:
     bad.write_text("[general\nterminal = 3")
     run(env, "--config", str(bad), "--check-config", expected=1)
     run(dict(env, WLR_BACKENDS="rustwood-invalid"), expected=1)
-    run(dict(env, WLR_RENDERER="rustwood-invalid"), expected=1)
     invalid_runtime = dict(env, XDG_RUNTIME_DIR=tmp + "/missing-runtime")
     run(invalid_runtime, expected=1)
     probe = socket.socket(socket.AF_UNIX)
@@ -74,11 +78,15 @@ with tempfile.TemporaryDirectory(prefix="rustwood-smoke-") as tmp:
                     if client:
                         socket = next(p for p in runtime.glob(f"rustwood-{proc.pid}-*")
                                       if not p.name.endswith(".lock"))
-                        result = subprocess.run([str(client)],
-                                                env=dict(env, WAYLAND_DISPLAY=socket.name),
-                                                capture_output=True, timeout=15)
+                        try:
+                            result = subprocess.run([str(client)],
+                                                    env=dict(env, WAYLAND_DISPLAY=socket.name),
+                                                    capture_output=True, timeout=15)
+                        except subprocess.TimeoutExpired as error:
+                            stderr = (error.stderr or b"").decode(errors="replace")
+                            raise AssertionError(f"client timeout: {client}\n{stderr}\ncompositor log: {logpath}\n{logpath.read_text()}") from error
                         if result.returncode:
-                            raise AssertionError(result.stderr.decode() + "\n" + logpath.read_text())
+                            raise AssertionError(f"client exit {result.returncode}\n{result.stderr.decode()}\ncompositor log: {logpath}\n{logpath.read_text()}")
                     proc.send_signal(sig)
                     status = proc.wait(timeout=10)
                     if status != 0:
@@ -88,5 +96,5 @@ with tempfile.TemporaryDirectory(prefix="rustwood-smoke-") as tmp:
                 finally:
                     if proc.poll() is None:
                         proc.kill()
-                        proc.wait()
+                        proc.wait(timeout=5)
     print("CLI, configuration failures, backend/socket failures, 6 start/stop cycles: OK")

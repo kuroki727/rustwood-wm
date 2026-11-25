@@ -1,5 +1,6 @@
 #include "server.h"
 #include "log.h"
+#include "xdg-shell-protocol.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -123,7 +124,7 @@ bool server_init(struct server *s, bool create_socket) {
     if (!s->scene_layout || !s->backgrounds || !s->windows)
         return false;
     rw_listen(&s->layout->events.change, &s->layout_change, layout_changed);
-    s->shell = wlr_xdg_shell_create(s->display, 3);
+    s->shell = wlr_xdg_shell_create(s->display, XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION);
     if (!s->shell)
         return false;
     rw_listen(&s->shell->events.new_toplevel, &s->new_toplevel, toplevel_new);

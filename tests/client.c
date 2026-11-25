@@ -1,6 +1,7 @@
 /* A real wl_shm/xdg-shell client for headless lifecycle and focus testing. */
 #include "xdg-shell-client-protocol.h"
 #include <fcntl.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,7 +24,7 @@ struct client {
     struct xdg_wm_base *shell;
     struct wl_seat *seat;
     struct wl_pointer *pointer;
-    uint32_t press_serial;
+    uint32_t press_serial, requested_version, negotiated_version;
     int control;
     bool disconnected;
 };
@@ -31,7 +32,7 @@ struct window {
     struct wl_surface *surface;
     struct xdg_surface *xdg;
     struct xdg_toplevel *top;
-    bool configured, active, closed;
+    bool configured, active, closed, capabilities_received;
 };
 static void ping(void *data, struct xdg_wm_base *shell, uint32_t serial) {
     (void)data;
@@ -46,8 +47,11 @@ static void global(void *data, struct wl_registry *registry, uint32_t name, cons
     else if (!strcmp(interface, wl_shm_interface.name))
         c->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
     else if (!strcmp(interface, xdg_wm_base_interface.name)) {
-        c->shell =
-            wl_registry_bind(registry, name, &xdg_wm_base_interface, version < 3 ? version : 3);
+        c->negotiated_version = version < c->requested_version ? version : c->requested_version;
+        c->shell = wl_registry_bind(registry, name, &xdg_wm_base_interface, c->negotiated_version);
+        CHECK(xdg_wm_base_get_version(c->shell) == c->negotiated_version);
+        fprintf(stderr, "smoke-client: xdg-shell advertised=%u requested=%u bound=%u\n", version,
+                c->requested_version, c->negotiated_version);
         xdg_wm_base_add_listener(c->shell, &shell_listener, c);
     } else if (!strcmp(interface, wl_seat_interface.name))
         c->seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
@@ -106,6 +110,8 @@ static void removed(void *data, struct wl_registry *registry, uint32_t name) {
 static const struct wl_registry_listener registry_listener = {global, removed};
 static void configured(void *data, struct xdg_surface *surface, uint32_t serial) {
     struct window *w = data;
+    CHECK(w->capabilities_received ==
+          (xdg_toplevel_get_version(w->top) >= XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION));
     w->configured = true;
     xdg_surface_ack_configure(surface, serial);
 }
@@ -118,15 +124,40 @@ static void top_configure(void *data, struct xdg_toplevel *top, int32_t width, i
     struct window *w = data;
     w->active = false;
     uint32_t *state;
-    wl_array_for_each(state, states) if (*state == XDG_TOPLEVEL_STATE_ACTIVATED) w->active = true;
+    wl_array_for_each(state, states) {
+        uint32_t version = xdg_toplevel_get_version(top);
+        if (*state >= XDG_TOPLEVEL_STATE_TILED_LEFT && *state <= XDG_TOPLEVEL_STATE_TILED_BOTTOM)
+            CHECK(version >= XDG_TOPLEVEL_STATE_TILED_LEFT_SINCE_VERSION);
+        if (*state == XDG_TOPLEVEL_STATE_SUSPENDED)
+            CHECK(version >= XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION);
+        if (*state >= XDG_TOPLEVEL_STATE_CONSTRAINED_LEFT &&
+            *state <= XDG_TOPLEVEL_STATE_CONSTRAINED_BOTTOM)
+            CHECK(version >= XDG_TOPLEVEL_STATE_CONSTRAINED_LEFT_SINCE_VERSION);
+        if (*state == XDG_TOPLEVEL_STATE_ACTIVATED)
+            w->active = true;
+    }
 }
 static void close_window(void *data, struct xdg_toplevel *top) {
     struct window *w = data;
     w->closed = true;
     (void)top;
 }
+static void configure_bounds(void *data, struct xdg_toplevel *top, int32_t width, int32_t height) {
+    (void)data;
+    (void)width;
+    (void)height;
+    CHECK(xdg_toplevel_get_version(top) >= XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION);
+}
+static void wm_capabilities(void *data, struct xdg_toplevel *top, struct wl_array *capabilities) {
+    struct window *w = data;
+    CHECK(xdg_toplevel_get_version(top) >= XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION);
+    CHECK(capabilities->size == 0); /* Rustwood supports neither maximize nor fullscreen. */
+    w->capabilities_received = true;
+}
 static const struct xdg_toplevel_listener top_listener = {.configure = top_configure,
-                                                          .close = close_window};
+                                                          .close = close_window,
+                                                          .configure_bounds = configure_bounds,
+                                                          .wm_capabilities = wm_capabilities};
 static void sync_client(struct client *c) {
     if (c->disconnected)
         return;
@@ -182,9 +213,11 @@ static void window_create(struct client *c, struct window *w, struct wl_buffer *
     CHECK(w->surface);
     w->xdg = xdg_wm_base_get_xdg_surface(c->shell, w->surface);
     CHECK(w->xdg);
+    CHECK(xdg_surface_get_version(w->xdg) == c->negotiated_version);
     xdg_surface_add_listener(w->xdg, &xdg_listener, w);
     w->top = xdg_surface_get_toplevel(w->xdg);
     CHECK(w->top);
+    CHECK(xdg_toplevel_get_version(w->top) == c->negotiated_version);
     xdg_toplevel_add_listener(w->top, &top_listener, w);
     xdg_toplevel_set_app_id(w->top, "rustwood-smoke");
     xdg_toplevel_set_min_size(w->top, 100, 80);
@@ -272,9 +305,30 @@ static void popup_test(struct client *c, struct window *parent, struct wl_buffer
     wl_surface_destroy(surface);
     sync_client(c);
 }
+static void timeout_client(int sig) {
+    (void)sig;
+    static const char message[] =
+        "smoke-client: timed out waiting for protocol/control/frame progress\n";
+    (void)write(STDERR_FILENO, message, sizeof(message) - 1);
+    _exit(124);
+}
 int main(int argc, char **argv) {
-    bool hold = argc == 2 && !strcmp(argv[1], "--hold");
-    struct client c = {.control = -1};
+    signal(SIGALRM, timeout_client);
+    alarm(10);
+    bool hold = false;
+    struct client c = {.control = -1, .requested_version = 3};
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--hold"))
+            hold = true;
+        else if (!strcmp(argv[i], "--driver")) {
+        } else if (!strcmp(argv[i], "--xdg-version") && i + 1 < argc) {
+            char *end;
+            unsigned long version = strtoul(argv[++i], &end, 10);
+            CHECK(!*end && version >= 1 && version <= (unsigned)xdg_wm_base_interface.version);
+            c.requested_version = (uint32_t)version;
+        } else
+            CHECK(false);
+    }
     const char *fd = getenv("RUSTWOOD_TEST_CONTROL");
     if (fd)
         c.control = atoi(fd);
@@ -284,6 +338,7 @@ int main(int argc, char **argv) {
     wl_registry_add_listener(registry, &registry_listener, &c);
     sync_client(&c);
     CHECK(c.compositor && c.shm && c.shell && c.seat);
+    CHECK(c.negotiated_version == (c.requested_version < 5 ? c.requested_version : 5));
     c.pointer = wl_seat_get_pointer(c.seat);
     wl_pointer_add_listener(c.pointer, &pointer_listener, &c);
     struct wl_buffer *buffer = buffer_create(&c);

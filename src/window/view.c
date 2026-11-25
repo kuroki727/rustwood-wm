@@ -1,4 +1,5 @@
 #include "server.h"
+#include "xdg-shell-protocol.h"
 #include <stdlib.h>
 #include <wlr/util/edges.h>
 void view_focus(struct view *v) {
@@ -90,7 +91,9 @@ static void commit(struct wl_listener *listener, void *data) {
     struct view *v = wl_container_of(listener, v, commit);
     if (v->xdg->base->initial_commit) {
         wlr_xdg_toplevel_set_size(v->xdg, 0, 0);
-        wlr_xdg_toplevel_set_wm_capabilities(v->xdg, 0);
+        /* Use the version bound by this client, not the advertised global. */
+        if (wl_resource_get_version(v->xdg->resource) >= XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION)
+            wlr_xdg_toplevel_set_wm_capabilities(v->xdg, 0);
     }
 }
 static void destroyed(struct wl_listener *listener, void *data) {
