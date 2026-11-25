@@ -1,0 +1,9 @@
+Upstream: https://github.com/cktan/tomlc99
+License: MIT (see LICENSE and source headers)
+Unmodified toml.c/toml.h retrieved through GitHub Contents API, 2026-11-25.
+This is the established TOML 1.0 parser; upstream now recommends tomlc17.
+The vendored files keep the build offline and preserve the small C API.
+Git blob hashes:
+toml.c: e7b878ee0b79d8aa6cdc69758aa63eae4e4e143e
+toml.h: c6aabd0d61e90ea2e2492add23c66244506fb106
+LICENSE: bb09e49a4de85dfe85d8f5137d6b22ba177cfd27

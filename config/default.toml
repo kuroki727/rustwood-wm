@@ -1,0 +1,21 @@
+[general]
+terminal = "kitty"
+focus_follows_mouse = false
+
+[appearance]
+background = "#181614"
+
+[window]
+placement = "center"
+
+[input.keyboard]
+layout = "us,ru"
+options = "grp:alt_shift_toggle"
+
+[keybindings]
+"Super+Return" = "spawn_terminal"
+"Super+Q" = "close_window"
+"Super+Tab" = "cycle_focus"
+"Super+Shift+Q" = "exit"
+"Super+Button1" = "move_window"
+"Super+Button3" = "resize_window"

@@ -1,0 +1,6 @@
+option(
+    'compositor',
+    type: 'boolean',
+    value: true,
+    description: 'Build compositor (false permits policy tests without wlroots)',
+)
