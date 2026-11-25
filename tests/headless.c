@@ -45,10 +45,32 @@ struct driver {
     struct wlr_pointer pointer;
     pid_t child;
     int control, status;
-    bool reaped, stopping;
+    bool reaped, stopping, pointer_live, keyboard_live;
 };
 static const struct wlr_keyboard_impl keyboard_impl = {.name = "rustwood-test"};
 static const struct wlr_pointer_impl pointer_impl = {.name = "rustwood-test"};
+static void add_keyboard(struct driver *d) {
+    CHECK(!d->keyboard_live);
+    wlr_keyboard_init(&d->keyboard, &keyboard_impl, "test keyboard");
+    wl_signal_emit_mutable(&d->server.backend->events.new_input, &d->keyboard.base);
+    d->keyboard_live = true;
+}
+static void add_pointer(struct driver *d) {
+    CHECK(!d->pointer_live);
+    wlr_pointer_init(&d->pointer, &pointer_impl, "test pointer");
+    wl_signal_emit_mutable(&d->server.backend->events.new_input, &d->pointer.base);
+    d->pointer_live = true;
+}
+static void remove_keyboard(struct driver *d) {
+    CHECK(d->keyboard_live);
+    wlr_keyboard_finish(&d->keyboard);
+    d->keyboard_live = false;
+}
+static void remove_pointer(struct driver *d) {
+    CHECK(d->pointer_live);
+    wlr_pointer_finish(&d->pointer);
+    d->pointer_live = false;
+}
 static void key_event(struct driver *d, uint32_t key, bool down) {
     struct wlr_keyboard_key_event e = {.time_msec = 100,
                                        .keycode = key,
@@ -91,7 +113,8 @@ static void check_top(struct driver *d) {
     CHECK(view_at(&d->server, v->tree->node.x + 20, v->tree->node.y + 20, &surface, &sx, &sy) == v);
     CHECK(surface == v->xdg->base->surface);
     CHECK(v->tree->node.link.next == &d->server.windows->children);
-    CHECK(d->server.seat->keyboard_state.focused_surface == v->xdg->base->surface);
+    if (d->keyboard_live)
+        CHECK(d->server.seat->keyboard_state.focused_surface == v->xdg->base->surface);
 }
 static int command(int fd, uint32_t mask, void *data) {
     (void)mask;
@@ -102,6 +125,38 @@ static int command(int fd, uint32_t mask, void *data) {
         return 0;
     struct view *v = s->focused;
     switch (op) {
+    case '-':
+        remove_pointer(d);
+        CHECK(s->seat->capabilities == WL_SEAT_CAPABILITY_KEYBOARD);
+        break;
+    case 'k':
+        remove_keyboard(d);
+        CHECK(s->seat->capabilities == 0);
+        break;
+    case '+':
+        add_pointer(d);
+        CHECK(s->seat->capabilities == WL_SEAT_CAPABILITY_POINTER);
+        break;
+    case 'K':
+        add_keyboard(d);
+        CHECK(s->seat->capabilities == (WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD));
+        break;
+    case 'T': {
+        key_event(d, KEY_A, true);
+        key_event(d, KEY_A, false);
+        point_at_focus(d);
+        struct wlr_pointer_axis_event axis = {.pointer = &d->pointer,
+                                              .time_msec = 100,
+                                              .orientation = WL_POINTER_AXIS_VERTICAL_SCROLL,
+                                              .delta = 15,
+                                              .delta_discrete = 1,
+                                              .source = WL_POINTER_AXIS_SOURCE_WHEEL,
+                                              .relative_direction =
+                                                  WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL};
+        wl_signal_emit_mutable(&d->pointer.events.axis, &axis);
+        wl_signal_emit_mutable(&d->pointer.events.frame, NULL);
+        break;
+    }
     case 'S':
         CHECK(wl_list_length(&s->views) == 2);
         check_top(d);
@@ -250,7 +305,8 @@ static void reap_client(struct driver *d) {
     }
     CHECK(false); /* A hung client is a test failure, even when forcibly reaped. */
 }
-static void run_client(const char *path, bool hold, const char *version) {
+static void run_client(const char *path, bool hold, const char *version, bool devices,
+                       const char *seat_version) {
     struct driver d = {0};
     config_defaults(&d.server.config);
     setenv("WLR_BACKENDS", "headless", 1);
@@ -260,10 +316,11 @@ static void run_client(const char *path, bool hold, const char *version) {
     struct wl_event_loop *loop = wl_display_get_event_loop(d.server.display);
     wl_event_source_remove(d.server.sigchld);
     d.server.sigchld = NULL;
-    wlr_keyboard_init(&d.keyboard, &keyboard_impl, "test keyboard");
-    wlr_pointer_init(&d.pointer, &pointer_impl, "test pointer");
-    wl_signal_emit_mutable(&d.server.backend->events.new_input, &d.keyboard.base);
-    wl_signal_emit_mutable(&d.server.backend->events.new_input, &d.pointer.base);
+    CHECK(d.server.seat->capabilities == 0);
+    if (devices) {
+        add_keyboard(&d);
+        add_pointer(&d);
+    }
     int pair[2], control[2];
     CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0);
     CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, control) == 0);
@@ -279,7 +336,8 @@ static void run_client(const char *path, bool hold, const char *version) {
         setenv("WAYLAND_SOCKET", fd, 1);
         snprintf(fd, sizeof(fd), "%d", control[1]);
         setenv("RUSTWOOD_TEST_CONTROL", fd, 1);
-        execl(path, path, "--xdg-version", version, hold ? "--hold" : "--driver", (char *)NULL);
+        execl(path, path, "--xdg-version", version, "--seat-version", seat_version,
+              hold ? "--hold" : "--driver", devices ? "--driver" : "--no-input", (char *)NULL);
         perror("exec smoke client");
         _exit(127);
     }
@@ -298,9 +356,14 @@ static void run_client(const char *path, bool hold, const char *version) {
     wl_event_source_remove(child);
     wl_event_source_remove(timer);
     close(d.control);
-    wlr_pointer_finish(&d.pointer);
-    wlr_keyboard_finish(&d.keyboard);
+    if (d.pointer_live)
+        remove_pointer(&d);
+    if (d.keyboard_live)
+        remove_keyboard(&d);
+    CHECK(d.server.seat->capabilities == 0);
     server_finish(&d.server);
+    CHECK(wl_list_empty(&d.server.views) && wl_list_empty(&d.server.pointers) &&
+          wl_list_empty(&d.server.keyboards));
     reap_client(&d);
     CHECK(WIFEXITED(d.status) && WEXITSTATUS(d.status) == 0);
     CHECK(!hold || d.stopping);
@@ -452,20 +515,38 @@ static void lifecycle(const char *self) {
         setenv("WLR_RENDERER", "pixman", 1);
         CHECK(server_init(&d.server, false));
         CHECK(wl_list_length(&d.server.outputs) == 1);
+        CHECK(d.server.seat->capabilities == 0);
         for (int n = 0; n < 3; n++) {
-            wlr_keyboard_init(&d.keyboard, &keyboard_impl, "test keyboard");
-            wlr_pointer_init(&d.pointer, &pointer_impl, "test pointer");
-            wl_signal_emit_mutable(&d.server.backend->events.new_input, &d.keyboard.base);
-            wl_signal_emit_mutable(&d.server.backend->events.new_input, &d.pointer.base);
+            add_keyboard(&d);
+            CHECK(d.server.seat->capabilities == WL_SEAT_CAPABILITY_KEYBOARD);
+            add_pointer(&d);
+            CHECK(d.server.seat->capabilities ==
+                  (WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD));
+            struct wlr_pointer extra_pointer;
+            wlr_pointer_init(&extra_pointer, &pointer_impl, "second pointer");
+            wl_signal_emit_mutable(&d.server.backend->events.new_input, &extra_pointer.base);
+            CHECK(wl_list_length(&d.server.pointers) == 2);
+            wlr_pointer_finish(&extra_pointer);
+            CHECK(wl_list_length(&d.server.pointers) == 1 &&
+                  (d.server.seat->capabilities & WL_SEAT_CAPABILITY_POINTER));
+            struct wlr_keyboard extra_keyboard;
+            wlr_keyboard_init(&extra_keyboard, &keyboard_impl, "second keyboard");
+            wl_signal_emit_mutable(&d.server.backend->events.new_input, &extra_keyboard.base);
+            CHECK(wl_list_length(&d.server.keyboards) == 2);
+            wlr_keyboard_finish(&extra_keyboard);
+            CHECK(wl_list_length(&d.server.keyboards) == 1 &&
+                  wlr_seat_get_keyboard(d.server.seat) == &d.keyboard);
             CHECK(wlr_seat_get_keyboard(d.server.seat) == &d.keyboard);
             key_event(&d, KEY_A, true);
             key_event(&d, KEY_A, false);
             pointer_motion(&d, 10, 10);
             pointer_button(&d, BTN_LEFT, true);
             pointer_button(&d, BTN_LEFT, false);
-            wlr_pointer_finish(&d.pointer);
-            wlr_keyboard_finish(&d.keyboard);
-            CHECK(wl_list_empty(&d.server.keyboards));
+            remove_pointer(&d);
+            CHECK(d.server.seat->capabilities == WL_SEAT_CAPABILITY_KEYBOARD);
+            remove_keyboard(&d);
+            CHECK(d.server.seat->capabilities == 0);
+            CHECK(wl_list_empty(&d.server.keyboards) && wl_list_empty(&d.server.pointers));
         }
         struct output *out = wl_container_of(d.server.outputs.next, out, link);
         output_hotplug(&d.server);
@@ -493,7 +574,7 @@ static void lifecycle(const char *self) {
 int main(int argc, char **argv) {
     if (argc == 1 && getenv("RUSTWOOD_TEST_SPAWN_FD"))
         return spawned_child();
-    CHECK(argc == 2 || argc == 3);
+    CHECK(argc >= 2);
     log_init(false);
     if (!strcmp(argv[1], "--lifecycle")) {
         lifecycle(argv[0]);
@@ -517,9 +598,20 @@ int main(int argc, char **argv) {
         return 77;
     }
     CHECK(status == 0);
-    const char *version = argc == 3 ? argv[2] : "3";
-    run_client(argv[1], false, version);
-    run_client(argv[1], true, version);
+    const char *version = "3", *seat_version = "7";
+    bool devices = true;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--no-input"))
+            devices = false;
+        else if (!strcmp(argv[i], "--seat-version") && i + 1 < argc)
+            seat_version = argv[++i];
+        else {
+            CHECK(i == 2);
+            version = argv[i];
+        }
+    }
+    run_client(argv[1], false, version, devices, seat_version);
+    run_client(argv[1], true, version, devices, seat_version);
     puts("paired headless lifecycle/input/scene/shutdown: OK");
     return 0;
 }

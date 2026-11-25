@@ -9,7 +9,7 @@ The initial configuration is copied only after complete validation.
 
 `struct server` is stack-owned by main. It owns the Wayland display, backend,
 renderer, allocator, scene, output layout, seat, cursor, cursor manager, signal
-sources and intrusive lists of outputs, views and keyboards. There is no global
+sources and intrusive lists of outputs, views, keyboards and pointer devices. There is no global
 server. wlroots owns protocol globals and protocol resource lifetimes. Logging
 has one process-wide verbosity flag.
 
@@ -109,6 +109,14 @@ key/modifier events are forwarded. Consumed key releases are tracked per device.
 Keyboard enter filters consumed keys, so a focus change cannot hand a client a
 shortcut key whose release the compositor will swallow. Shortcut consumption is
 recorded before actions that may change focus.
+
+Seat capabilities are derived from the live keyboard and pointer lists. A fresh
+headless seat reports zero; keyboard-only input never implies a pointer. Each
+pointer wrapper owns a device-destroy subscription; removing the final pointer
+clears compositor grabs/consumed buttons and pointer focus before updating the
+seat capabilities. Removing one of several devices preserves the capability.
+Keyboard removal explicitly detaches the active device and selects a remaining
+one only when necessary. Backend-owned devices remain owned by wlroots.
 
 The cursor attaches to the layout and pointer devices. Relative/absolute motion
 updates layout coordinates; scene hit testing finds both the leaf client surface

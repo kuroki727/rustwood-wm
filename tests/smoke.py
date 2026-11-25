@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix="rustwood-smoke-") as tmp:
                         socket = next(p for p in runtime.glob(f"rustwood-{proc.pid}-*")
                                       if not p.name.endswith(".lock"))
                         try:
-                            result = subprocess.run([str(client)],
+                            result = subprocess.run([str(client), "--no-input"],
                                                     env=dict(env, WAYLAND_DISPLAY=socket.name),
                                                     capture_output=True, timeout=15)
                         except subprocess.TimeoutExpired as error:
@@ -87,6 +87,8 @@ with tempfile.TemporaryDirectory(prefix="rustwood-smoke-") as tmp:
                             raise AssertionError(f"client timeout: {client}\n{stderr}\ncompositor log: {logpath}\n{logpath.read_text()}") from error
                         if result.returncode:
                             raise AssertionError(f"client exit {result.returncode}\n{result.stderr.decode()}\ncompositor log: {logpath}\n{logpath.read_text()}")
+                    if proc.poll() is not None:
+                        raise AssertionError(f"compositor exited on client disconnect: {proc.returncode}\n{logpath.read_text()}")
                     proc.send_signal(sig)
                     status = proc.wait(timeout=10)
                     if status != 0:

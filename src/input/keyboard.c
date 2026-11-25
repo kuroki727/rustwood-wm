@@ -118,8 +118,10 @@ static void key(struct wl_listener *listener, void *data) {
         wlr_seat_keyboard_notify_key(s->seat, e->time_msec, e->keycode, e->state);
     }
 }
-static void capabilities(struct server *s) {
-    uint32_t caps = WL_SEAT_CAPABILITY_POINTER;
+void input_update_capabilities(struct server *s) {
+    uint32_t caps = 0;
+    if (!wl_list_empty(&s->pointers))
+        caps |= WL_SEAT_CAPABILITY_POINTER;
     if (!wl_list_empty(&s->keyboards))
         caps |= WL_SEAT_CAPABILITY_KEYBOARD;
     wlr_seat_set_capabilities(s->seat, caps);
@@ -128,13 +130,16 @@ static void destroy(struct wl_listener *listener, void *data) {
     (void)data;
     struct keyboard *kb = wl_container_of(listener, kb, destroy);
     struct server *s = kb->server;
+    bool active = wlr_seat_get_keyboard(s->seat) == kb->wlr;
+    if (active)
+        wlr_seat_set_keyboard(s->seat, NULL);
     wl_list_remove(&kb->modifiers.link);
     wl_list_remove(&kb->key.link);
     wl_list_remove(&kb->destroy.link);
     wl_list_remove(&kb->link);
     free(kb);
-    capabilities(s);
-    if (!wl_list_empty(&s->keyboards)) {
+    input_update_capabilities(s);
+    if (active && !wl_list_empty(&s->keyboards)) {
         struct keyboard *next = wl_container_of(s->keyboards.next, next, link);
         wlr_seat_set_keyboard(s->seat, next->wlr);
     }
@@ -143,7 +148,7 @@ void input_new(struct wl_listener *listener, void *data) {
     struct server *s = wl_container_of(listener, s, new_input);
     struct wlr_input_device *device = data;
     if (device->type == WLR_INPUT_DEVICE_POINTER)
-        wlr_cursor_attach_input_device(s->cursor, device);
+        pointer_add(s, device);
     else if (device->type == WLR_INPUT_DEVICE_KEYBOARD) {
         struct keyboard *kb = calloc(1, sizeof(*kb));
         if (!kb) {
@@ -174,5 +179,5 @@ void input_new(struct wl_listener *listener, void *data) {
         if (s->focused)
             keyboard_focus(s, s->focused->xdg->base->surface);
     }
-    capabilities(s);
+    input_update_capabilities(s);
 }

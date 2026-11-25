@@ -1,5 +1,9 @@
 # Phase 1.2 — Protocol Compatibility Fix
 
+> После внешнего прогона пользователь подтвердил 10 PASS, 1 FAIL, 0 SKIP:
+> все xdg-shell compatibility cases пройдены. Оставшийся headless-smoke failure
+> и последующая проверка seat описаны в [Seat capabilities fix](seat-capabilities.md).
+
 Исходный коммит: `f20efc6`, ветка `develop/compositor-foundation`.
 Исправления касаются совместимости протокола и тестовой диагностики.
 Новых оконных режимов, CLI-функций композитора и системных настроек нет.

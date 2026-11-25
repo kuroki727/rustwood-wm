@@ -89,6 +89,7 @@ bool server_init(struct server *s, bool create_socket) {
     wl_list_init(&s->outputs);
     wl_list_init(&s->views);
     wl_list_init(&s->keyboards);
+    wl_list_init(&s->pointers);
     s->display = wl_display_create();
     if (!s->display)
         return false;

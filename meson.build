@@ -91,6 +91,21 @@ if get_option('compositor')
             timeout: 60,
         )
     endforeach
+    test('headless-no-input', harness, args: [client, '--no-input'], timeout: 60)
+    foreach version : ['1', '2', '3', '5']
+        test(
+            'headless-no-input-seat' + version,
+            harness,
+            args: [client, '--no-input', '--seat-version', version],
+            timeout: 60,
+        )
+        test(
+            'headless-input-seat' + version,
+            harness,
+            args: [client, '--seat-version', version],
+            timeout: 60,
+        )
+    endforeach
     python = find_program('python3')
     test(
         'nested-launcher',

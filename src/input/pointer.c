@@ -1,9 +1,40 @@
 #include "server.h"
 #include <limits.h>
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_pointer.h>
 #include <wlr/util/edges.h>
+static void pointer_destroy(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct pointer_device *p = wl_container_of(listener, p, destroy);
+    struct server *s = p->server;
+    rw_unlisten(&p->destroy);
+    wl_list_remove(&p->link);
+    free(p);
+    if (wl_list_empty(&s->pointers)) {
+        if (s->grabbed && s->grab_mode == ACT_RESIZE)
+            wlr_xdg_toplevel_set_resizing(s->grabbed->xdg, false);
+        s->grabbed = NULL;
+        s->grab_mode = ACT_NONE;
+        memset(s->pointer_consumed, 0, sizeof(s->pointer_consumed));
+        wlr_seat_pointer_notify_clear_focus(s->seat);
+    }
+    input_update_capabilities(s);
+}
+void pointer_add(struct server *s, struct wlr_input_device *device) {
+    struct pointer_device *p = calloc(1, sizeof(*p));
+    if (!p) {
+        server_fail(s, "pointer allocation failed");
+        return;
+    }
+    p->server = s;
+    wl_list_insert(&s->pointers, &p->link);
+    rw_listen(&device->events.destroy, &p->destroy, pointer_destroy);
+    wlr_cursor_attach_input_device(s->cursor, device);
+}
 static int pointer_delta(double delta) {
     if (isnan(delta))
         return 0;

@@ -24,6 +24,13 @@ struct client {
     struct xdg_wm_base *shell;
     struct wl_seat *seat;
     struct wl_pointer *pointer;
+    struct wl_keyboard *keyboard;
+    struct wl_surface *keyboard_focus;
+    uint32_t capabilities, requested_seat_version;
+    bool capabilities_seen, no_input;
+    unsigned pointer_enters, pointer_motions, pointer_presses, pointer_releases, pointer_axes,
+        pointer_frames;
+    unsigned keyboard_enters, keyboard_presses, keyboard_releases;
     uint32_t press_serial, requested_version, negotiated_version;
     int control;
     bool disconnected;
@@ -39,6 +46,7 @@ static void ping(void *data, struct xdg_wm_base *shell, uint32_t serial) {
     xdg_wm_base_pong(shell, serial);
 }
 static const struct xdg_wm_base_listener shell_listener = {.ping = ping};
+static const struct wl_seat_listener seat_listener;
 static void global(void *data, struct wl_registry *registry, uint32_t name, const char *interface,
                    uint32_t version) {
     struct client *c = data;
@@ -53,12 +61,18 @@ static void global(void *data, struct wl_registry *registry, uint32_t name, cons
         fprintf(stderr, "smoke-client: xdg-shell advertised=%u requested=%u bound=%u\n", version,
                 c->requested_version, c->negotiated_version);
         xdg_wm_base_add_listener(c->shell, &shell_listener, c);
-    } else if (!strcmp(interface, wl_seat_interface.name))
-        c->seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
+    } else if (!strcmp(interface, wl_seat_interface.name)) {
+        uint32_t bound = version < c->requested_seat_version ? version : c->requested_seat_version;
+        c->seat = wl_registry_bind(registry, name, &wl_seat_interface, bound);
+        wl_seat_add_listener(c->seat, &seat_listener, c);
+        fprintf(stderr, "smoke-client: seat advertised=%u requested=%u bound=%u\n", version,
+                c->requested_seat_version, bound);
+    }
 }
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
                           struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
-    (void)data;
+    struct client *c = data;
+    c->pointer_enters++;
     (void)p;
     (void)serial;
     (void)surface;
@@ -74,7 +88,8 @@ static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
 }
 static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t x,
                            wl_fixed_t y) {
-    (void)data;
+    struct client *c = data;
+    c->pointer_motions++;
     (void)p;
     (void)time;
     (void)x;
@@ -86,22 +101,160 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
     (void)time;
     (void)button;
     struct client *c = data;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED)
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
         c->press_serial = serial;
+        c->pointer_presses++;
+    } else
+        c->pointer_releases++;
 }
 static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis,
                          wl_fixed_t value) {
-    (void)data;
+    struct client *c = data;
+    c->pointer_axes++;
     (void)p;
     (void)time;
     (void)axis;
     (void)value;
 }
+static void pointer_frame(void *data, struct wl_pointer *p) {
+    struct client *c = data;
+    c->pointer_frames++;
+    (void)p;
+}
+static void pointer_axis_source(void *data, struct wl_pointer *p, uint32_t source) {
+    (void)data;
+    (void)p;
+    (void)source;
+}
+static void pointer_axis_stop(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis) {
+    (void)data;
+    (void)p;
+    (void)time;
+    (void)axis;
+}
+static void pointer_axis_discrete(void *data, struct wl_pointer *p, uint32_t axis,
+                                  int32_t discrete) {
+    (void)data;
+    (void)p;
+    (void)axis;
+    (void)discrete;
+}
 static const struct wl_pointer_listener pointer_listener = {.enter = pointer_enter,
                                                             .leave = pointer_leave,
                                                             .motion = pointer_motion,
                                                             .button = pointer_button,
-                                                            .axis = pointer_axis};
+                                                            .axis = pointer_axis,
+                                                            .frame = pointer_frame,
+                                                            .axis_source = pointer_axis_source,
+                                                            .axis_stop = pointer_axis_stop,
+                                                            .axis_discrete = pointer_axis_discrete};
+static void keyboard_keymap(void *data, struct wl_keyboard *kb, uint32_t format, int32_t fd,
+                            uint32_t size) {
+    (void)data;
+    (void)kb;
+    (void)format;
+    (void)size;
+    close(fd);
+}
+static void keyboard_enter(void *data, struct wl_keyboard *kb, uint32_t serial,
+                           struct wl_surface *surface, struct wl_array *keys) {
+    (void)kb;
+    (void)serial;
+    (void)keys;
+    struct client *c = data;
+    c->keyboard_focus = surface;
+    c->keyboard_enters++;
+}
+static void keyboard_leave(void *data, struct wl_keyboard *kb, uint32_t serial,
+                           struct wl_surface *surface) {
+    (void)kb;
+    (void)serial;
+    (void)surface;
+    struct client *c = data;
+    c->keyboard_focus = NULL;
+}
+static void keyboard_key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t time,
+                         uint32_t key, uint32_t state) {
+    (void)kb;
+    (void)serial;
+    (void)time;
+    (void)key;
+    struct client *c = data;
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
+        c->keyboard_presses++;
+    else
+        c->keyboard_releases++;
+}
+static void keyboard_modifiers(void *data, struct wl_keyboard *kb, uint32_t serial,
+                               uint32_t depressed, uint32_t latched, uint32_t locked,
+                               uint32_t group) {
+    (void)data;
+    (void)kb;
+    (void)serial;
+    (void)depressed;
+    (void)latched;
+    (void)locked;
+    (void)group;
+}
+static void keyboard_repeat(void *data, struct wl_keyboard *kb, int32_t rate, int32_t delay) {
+    (void)data;
+    (void)kb;
+    (void)rate;
+    (void)delay;
+}
+static const struct wl_keyboard_listener keyboard_listener = {.keymap = keyboard_keymap,
+                                                              .enter = keyboard_enter,
+                                                              .leave = keyboard_leave,
+                                                              .key = keyboard_key,
+                                                              .modifiers = keyboard_modifiers,
+                                                              .repeat_info = keyboard_repeat};
+static void release_pointer(struct client *c) {
+    if (!c->pointer)
+        return;
+    if (wl_pointer_get_version(c->pointer) >= WL_POINTER_RELEASE_SINCE_VERSION)
+        wl_pointer_release(c->pointer);
+    else
+        wl_pointer_destroy(c->pointer);
+    c->pointer = NULL;
+}
+static void release_keyboard(struct client *c) {
+    if (!c->keyboard)
+        return;
+    if (wl_keyboard_get_version(c->keyboard) >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
+        wl_keyboard_release(c->keyboard);
+    else
+        wl_keyboard_destroy(c->keyboard);
+    c->keyboard = NULL;
+    c->keyboard_focus = NULL;
+}
+static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps) {
+    struct client *c = data;
+    c->capabilities = caps;
+    c->capabilities_seen = true;
+    if (caps & WL_SEAT_CAPABILITY_POINTER) {
+        if (!c->pointer) {
+            c->pointer = wl_seat_get_pointer(seat);
+            CHECK(c->pointer);
+            wl_pointer_add_listener(c->pointer, &pointer_listener, c);
+        }
+    } else
+        release_pointer(c);
+    if (caps & WL_SEAT_CAPABILITY_KEYBOARD) {
+        if (!c->keyboard) {
+            c->keyboard = wl_seat_get_keyboard(seat);
+            CHECK(c->keyboard);
+            wl_keyboard_add_listener(c->keyboard, &keyboard_listener, c);
+        }
+    } else
+        release_keyboard(c);
+}
+static void seat_name(void *data, struct wl_seat *seat, const char *name) {
+    (void)data;
+    (void)seat;
+    (void)name;
+}
+static const struct wl_seat_listener seat_listener = {.capabilities = seat_capabilities,
+                                                      .name = seat_name};
 static void removed(void *data, struct wl_registry *registry, uint32_t name) {
     (void)data;
     (void)registry;
@@ -316,11 +469,18 @@ int main(int argc, char **argv) {
     signal(SIGALRM, timeout_client);
     alarm(10);
     bool hold = false;
-    struct client c = {.control = -1, .requested_version = 3};
+    struct client c = {.control = -1, .requested_version = 3, .requested_seat_version = 7};
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--hold"))
             hold = true;
         else if (!strcmp(argv[i], "--driver")) {
+        } else if (!strcmp(argv[i], "--no-input"))
+            c.no_input = true;
+        else if (!strcmp(argv[i], "--seat-version") && i + 1 < argc) {
+            char *end;
+            unsigned long version = strtoul(argv[++i], &end, 10);
+            CHECK(!*end && version >= 1 && version <= 7);
+            c.requested_seat_version = (uint32_t)version;
         } else if (!strcmp(argv[i], "--xdg-version") && i + 1 < argc) {
             char *end;
             unsigned long version = strtoul(argv[++i], &end, 10);
@@ -339,8 +499,13 @@ int main(int argc, char **argv) {
     sync_client(&c);
     CHECK(c.compositor && c.shm && c.shell && c.seat);
     CHECK(c.negotiated_version == (c.requested_version < 5 ? c.requested_version : 5));
-    c.pointer = wl_seat_get_pointer(c.seat);
-    wl_pointer_add_listener(c.pointer, &pointer_listener, &c);
+    bool interactive = c.control >= 0 && !c.no_input;
+    CHECK(c.capabilities_seen);
+    if (interactive)
+        CHECK(c.pointer && c.keyboard &&
+              c.capabilities == (WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD));
+    else
+        CHECK(!c.pointer && !c.keyboard && c.capabilities == 0);
     struct wl_buffer *buffer = buffer_create(&c);
     for (int i = 0; i < (hold ? 1 : 10); i++) {
         struct window a, b;
@@ -357,10 +522,22 @@ int main(int argc, char **argv) {
         driver_command(&c, 'C');
         if (c.control >= 0)
             CHECK(a.active && !b.active);
-        driver_command(&c, 'M');
-        driver_command(&c, 'R');
-        driver_command(&c, 'N');
-        if (c.control >= 0) {
+        if (interactive) {
+            CHECK(c.keyboard_focus == a.surface);
+            if (i == 0) {
+                driver_command(&c, '-');
+                CHECK(!c.pointer && c.keyboard && c.capabilities == WL_SEAT_CAPABILITY_KEYBOARD);
+                driver_command(&c, 'k');
+                CHECK(!c.pointer && !c.keyboard && c.capabilities == 0);
+                driver_command(&c, '+');
+                CHECK(c.pointer && !c.keyboard && c.capabilities == WL_SEAT_CAPABILITY_POINTER);
+                driver_command(&c, 'K');
+                CHECK(c.pointer && c.keyboard &&
+                      c.capabilities == (WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD));
+            }
+            driver_command(&c, 'M');
+            driver_command(&c, 'R');
+            driver_command(&c, 'N');
             driver_command(&c, 'P');
             CHECK(c.press_serial);
             xdg_toplevel_move(a.top, c.seat, c.press_serial);
@@ -371,18 +548,30 @@ int main(int argc, char **argv) {
             sync_client(&c);
             driver_command(&c, 'W');
             driver_command(&c, 'C');
-            CHECK(b.active && !a.active);
+            CHECK(b.active && !a.active && c.keyboard_focus == b.surface);
+            xdg_toplevel_move(b.top, c.seat, 0);
+            xdg_toplevel_resize(b.top, c.seat, 0, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT);
+            sync_client(&c);
+            driver_command(&c, 'I');
+            unsigned presses = c.keyboard_presses, releases = c.keyboard_releases;
+            unsigned axes = c.pointer_axes, frames = c.pointer_frames;
+            driver_command(&c, 'T');
+            CHECK(c.keyboard_presses == presses + 1 && c.keyboard_releases == releases + 1);
+            CHECK(c.pointer_axes == axes + 1);
+            if (wl_pointer_get_version(c.pointer) >= WL_POINTER_FRAME_SINCE_VERSION)
+                CHECK(c.pointer_frames > frames); /* Focus changes may also emit a frame. */
+            CHECK(c.pointer_enters && c.pointer_motions && c.pointer_presses && c.pointer_releases);
+        } else {
+            driver_command(&c, 'C');
+            CHECK(c.capabilities == 0 && !c.pointer && !c.keyboard);
         }
-        /* Invalid serials must never authorize interactive operations or crash. */
-        xdg_toplevel_move(b.top, c.seat, 0);
-        xdg_toplevel_resize(b.top, c.seat, 0, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT);
-        sync_client(&c);
-        driver_command(&c, 'I');
         popup_test(&c, &b, buffer, false);
-        driver_command(&c, 'D');
+        if (interactive)
+            driver_command(&c, 'D');
         window_destroy(&c, &b);
         CHECK(a.active);
-        driver_command(&c, 'E');
+        if (interactive)
+            driver_command(&c, 'E');
         /* Reuse an xdg role across unmap/remap with a fresh initial handshake. */
         wl_surface_attach(a.surface, NULL, 0, 0);
         wl_surface_commit(a.surface);
@@ -401,8 +590,12 @@ int main(int argc, char **argv) {
         window_destroy(&c, &a);
     }
     wl_buffer_destroy(buffer);
-    wl_pointer_destroy(c.pointer);
-    wl_seat_destroy(c.seat);
+    release_pointer(&c);
+    release_keyboard(&c);
+    if (wl_seat_get_version(c.seat) >= WL_SEAT_RELEASE_SINCE_VERSION)
+        wl_seat_release(c.seat);
+    else
+        wl_seat_destroy(c.seat);
     xdg_wm_base_destroy(c.shell);
     wl_shm_destroy(c.shm);
     wl_compositor_destroy(c.compositor);

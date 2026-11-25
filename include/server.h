@@ -36,6 +36,11 @@ struct keyboard {
     bool consumed[KEY_CNT];
     struct wl_listener modifiers, key, destroy;
 };
+struct pointer_device {
+    struct server *server;
+    struct wl_list link;
+    struct wl_listener destroy;
+};
 struct server {
     struct config config;
     struct wl_display *display;
@@ -50,7 +55,7 @@ struct server {
     struct wlr_xcursor_manager *cursor_mgr;
     struct wlr_seat *seat;
     struct wlr_xdg_shell *shell;
-    struct wl_list outputs, views, keyboards;
+    struct wl_list outputs, views, keyboards, pointers;
     struct view *focused, *grabbed;
     enum action grab_mode;
     uint32_t grab_button, resize_edges;
@@ -73,6 +78,8 @@ bool server_init(struct server *s, bool create_socket);
 void server_finish(struct server *s);
 void output_new(struct wl_listener *listener, void *data);
 void keyboard_focus(struct server *s, struct wlr_surface *surface);
+void input_update_capabilities(struct server *s);
+void pointer_add(struct server *s, struct wlr_input_device *device);
 void input_new(struct wl_listener *listener, void *data);
 bool input_init(struct server *s);
 void toplevel_new(struct wl_listener *listener, void *data);
