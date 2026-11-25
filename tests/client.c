@@ -31,6 +31,10 @@ struct client {
     unsigned pointer_enters, pointer_motions, pointer_presses, pointer_releases, pointer_axes,
         pointer_frames;
     unsigned keyboard_enters, keyboard_presses, keyboard_releases;
+    uint32_t axis_time, axis_orientation, axis_source;
+    wl_fixed_t axis_value, pointer_x, pointer_y;
+    int32_t axis_discrete;
+    unsigned source_events, discrete_events, event_sequence, axis_sequence, frame_sequence;
     uint32_t press_serial, requested_version, negotiated_version;
     int control;
     bool disconnected;
@@ -73,6 +77,8 @@ static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
                           struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
     struct client *c = data;
     c->pointer_enters++;
+    c->pointer_x = x;
+    c->pointer_y = y;
     (void)p;
     (void)serial;
     (void)surface;
@@ -90,6 +96,8 @@ static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time, wl_f
                            wl_fixed_t y) {
     struct client *c = data;
     c->pointer_motions++;
+    c->pointer_x = x;
+    c->pointer_y = y;
     (void)p;
     (void)time;
     (void)x;
@@ -111,20 +119,23 @@ static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time, uint32
                          wl_fixed_t value) {
     struct client *c = data;
     c->pointer_axes++;
+    c->axis_time = time;
+    c->axis_orientation = axis;
+    c->axis_value = value;
+    c->axis_sequence = ++c->event_sequence;
     (void)p;
-    (void)time;
-    (void)axis;
-    (void)value;
 }
 static void pointer_frame(void *data, struct wl_pointer *p) {
     struct client *c = data;
     c->pointer_frames++;
+    c->frame_sequence = ++c->event_sequence;
     (void)p;
 }
 static void pointer_axis_source(void *data, struct wl_pointer *p, uint32_t source) {
-    (void)data;
+    struct client *c = data;
+    c->axis_source = source;
+    c->source_events++;
     (void)p;
-    (void)source;
 }
 static void pointer_axis_stop(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis) {
     (void)data;
@@ -134,10 +145,11 @@ static void pointer_axis_stop(void *data, struct wl_pointer *p, uint32_t time, u
 }
 static void pointer_axis_discrete(void *data, struct wl_pointer *p, uint32_t axis,
                                   int32_t discrete) {
-    (void)data;
+    struct client *c = data;
+    c->axis_discrete = discrete;
+    c->discrete_events++;
     (void)p;
     (void)axis;
-    (void)discrete;
 }
 static const struct wl_pointer_listener pointer_listener = {.enter = pointer_enter,
                                                             .leave = pointer_leave,
@@ -555,9 +567,33 @@ int main(int argc, char **argv) {
             driver_command(&c, 'I');
             unsigned presses = c.keyboard_presses, releases = c.keyboard_releases;
             unsigned axes = c.pointer_axes, frames = c.pointer_frames;
+            unsigned enters = c.pointer_enters, motions = c.pointer_motions;
+            unsigned button_presses = c.pointer_presses, button_releases = c.pointer_releases;
             driver_command(&c, 'T');
+            fprintf(stderr,
+                    "client pointer: enter=%u motion=%u press=%u release=%u; before=(%u,%u,%u,%u) "
+                    "expected=(enter>=1,motion>%u,press=%u,release=%u) local=(%.1f,%.1f)\n",
+                    c.pointer_enters, c.pointer_motions, c.pointer_presses, c.pointer_releases,
+                    enters, motions, button_presses, button_releases, motions, button_presses + 1,
+                    button_releases + 1, wl_fixed_to_double(c.pointer_x),
+                    wl_fixed_to_double(c.pointer_y));
             CHECK(c.keyboard_presses == presses + 1 && c.keyboard_releases == releases + 1);
+            CHECK(c.pointer_motions > motions);
+            CHECK(c.pointer_presses == button_presses + 1 &&
+                  c.pointer_releases == button_releases + 1);
+            fprintf(stderr,
+                    "client axis: pointer=v%u before=%u expected=%u actual=%u frames=%u->%u "
+                    "time=%u orientation=%u delta=%.1f source_events=%u source=%u "
+                    "discrete_events=%u discrete=%d axis_seq=%u frame_seq=%u\n",
+                    wl_pointer_get_version(c.pointer), axes, axes + 1, c.pointer_axes, frames,
+                    c.pointer_frames, c.axis_time, c.axis_orientation,
+                    wl_fixed_to_double(c.axis_value), c.source_events, c.axis_source,
+                    c.discrete_events, c.axis_discrete, c.axis_sequence, c.frame_sequence);
             CHECK(c.pointer_axes == axes + 1);
+            CHECK(c.axis_time == 100 && c.axis_orientation == WL_POINTER_AXIS_VERTICAL_SCROLL);
+            CHECK(c.axis_value == wl_fixed_from_int(15));
+            if (wl_pointer_get_version(c.pointer) >= WL_POINTER_FRAME_SINCE_VERSION)
+                CHECK(c.frame_sequence > c.axis_sequence);
             if (wl_pointer_get_version(c.pointer) >= WL_POINTER_FRAME_SINCE_VERSION)
                 CHECK(c.pointer_frames > frames); /* Focus changes may also emit a frame. */
             CHECK(c.pointer_enters && c.pointer_motions && c.pointer_presses && c.pointer_releases);

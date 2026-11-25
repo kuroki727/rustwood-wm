@@ -4,17 +4,15 @@ Rustwood is an independent, floating-first Wayland compositor written in C17
 with wlroots. Phase 1 establishes a small compositor foundation for a future
 configurable desktop. It is not a fork of another window manager.
 
-**Development status:** the full compositor builds with GCC Debug/Release and
-Clang against installed wlroots 0.20.2. Headless initialization, pixel rendering,
-output/input lifecycle, signal shutdown, spawning and launcher tests pass,
-including UBSan. Real-client tests are blocked here by sandbox restrictions on
-Unix `bind()` and `SO_PEERCRED`; ASan/LSan runs fail in LeakSanitizer with its
-ptrace diagnostic. No interactive nested testing has been performed. This is
-not a complete MVP signoff. External testing of commit 022d069 confirmed the
-xdg-shell compatibility cases; the remaining no-input seat failure is addressed
-in this follow-up. See [seat capabilities validation](docs/seat-capabilities.md),
-[protocol validation](docs/protocol-compatibility.md) and the
-[earlier foundation record](docs/validation.md).
+**Development status:** the complete Debug headless suite has passed outside the
+sandbox: **20 PASS, 0 FAIL, 0 SKIP**, including real-client xdg-shell versions,
+input capabilities/hotplug, pointer motion/buttons/scroll, move/resize, focus,
+stacking, popups and shutdown. The same sources build with GCC Debug/Release and
+Clang; available core checks pass with UBSan. ASan/LSan completion and interactive
+nested GUI verification remain separate gates; the sandbox sanitizer runs failed
+with LeakSanitizer's ptrace diagnostic. No interactive nested test has been
+performed by the agent. See the [external validation record](docs/external-debug-validation.md),
+[pointer test fixes](docs/pointer-axis.md) and [manual checklist](docs/manual-testing.md).
 
 The design favors explicit resource ownership, small modules, event-driven
 operation, validated configuration and a limited dependency set. Future Lua,
@@ -45,7 +43,7 @@ sudo pacman -S --needed base-devel meson ninja pkgconf wlroots0.20 wayland wayla
 cd ~/Projects/rustwood-wm
 meson setup build-debug --buildtype=debug
 meson compile -C build-debug
-meson test -C build-debug --print-errorlogs
+meson test -C build-debug --print-errorlogs --num-processes 1
 meson setup build-release --buildtype=release
 meson compile -C build-release
 ```

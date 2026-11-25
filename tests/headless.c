@@ -145,14 +145,41 @@ static int command(int fd, uint32_t mask, void *data) {
         key_event(d, KEY_A, true);
         key_event(d, KEY_A, false);
         point_at_focus(d);
+        CHECK(!s->grabbed && !wlr_seat_pointer_has_grab(s->seat));
+        CHECK(s->seat->pointer_state.focused_surface == focused(d)->xdg->base->surface);
+        CHECK(wlr_keyboard_get_modifiers(&d->keyboard) == 0);
+        CHECK(s->seat->pointer_state.button_count == 0 && d->pointer.button_count == 0);
+        double x = s->cursor->x, y = s->cursor->y;
+        /* Enter uses the current coordinates, so an identical motion can be
+         * suppressed by wlroots. Generate actual motion outside any WM grab. */
+        pointer_motion(d, 5, 6);
+        CHECK(s->cursor->x == x + 5 && s->cursor->y == y + 6);
+        CHECK(s->seat->pointer_state.focused_surface == focused(d)->xdg->base->surface);
+        pointer_button(d, BTN_LEFT, true);
+        CHECK(!s->grabbed && s->seat->pointer_state.button_count == 1);
+        pointer_button(d, BTN_LEFT, false);
+        CHECK(!s->grabbed && s->seat->pointer_state.button_count == 0 &&
+              d->pointer.button_count == 0);
+        fprintf(stderr,
+                "driver client input: modifiers=0 grab=none focus=confirmed "
+                "motion=(%.1f,%.1f)->(%.1f,%.1f) local=(%.1f,%.1f); Button1 press/release then "
+                "axis/frame\n",
+                x, y, s->cursor->x, s->cursor->y, s->seat->pointer_state.sx,
+                s->seat->pointer_state.sy);
         struct wlr_pointer_axis_event axis = {.pointer = &d->pointer,
                                               .time_msec = 100,
                                               .orientation = WL_POINTER_AXIS_VERTICAL_SCROLL,
                                               .delta = 15,
-                                              .delta_discrete = 1,
+                                              /* wlroots uses value120 units, not wheel detents. */
+                                              .delta_discrete = WLR_POINTER_AXIS_DISCRETE_STEP,
                                               .source = WL_POINTER_AXIS_SOURCE_WHEEL,
                                               .relative_direction =
                                                   WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL};
+        fprintf(stderr,
+                "driver axis: focus=confirmed delta=%.1f discrete=%d orientation=%u source=%u "
+                "relative_direction=%u time=%u; axis then frame\n",
+                axis.delta, axis.delta_discrete, (unsigned)axis.orientation, (unsigned)axis.source,
+                (unsigned)axis.relative_direction, axis.time_msec);
         wl_signal_emit_mutable(&d->pointer.events.axis, &axis);
         wl_signal_emit_mutable(&d->pointer.events.frame, NULL);
         break;

@@ -2,7 +2,8 @@
 
 > Исторический отчёт Phase 1.1. Найденные при внешнем запуске ошибки протокола
 > и неверное ожидание renderer-теста исправляются в Phase 1.2; текущие результаты
-> и команды см. в [Protocol Compatibility Fix](protocol-compatibility.md).
+> и команды см. в [успешной внешней сводке 20/20](external-debug-validation.md)
+> и [Protocol Compatibility Fix](protocol-compatibility.md).
 
 Работа выполнена в `develop/compositor-foundation` поверх `3895216`.
 Системные пакеты теперь доступны. Полный композитор собран GCC и Clang,

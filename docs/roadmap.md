@@ -1,8 +1,9 @@
 # Roadmap
 
 1. **Foundation validation (current gate).** Compiler/API validation against installed wlroots 0.20.2 and headless core
-   lifecycle checks now pass. Run the real-client and sanitizer suites outside
-   the restricted sandbox, then manually exercise nested input, popups and Kitty.
+   lifecycle checks pass. The complete Debug real-client suite passed outside
+   the sandbox (20/20). Complete the external sanitizer matrix, then manually
+   exercise nested input, popups and Kitty.
    No release until the manual checklist passes. Audit slow-client resize,
    multi-output removal, popup-grab focus and shutdown paths before broad use.
 2. **Reliable floating desktop.** Improve resize configure tracking and anchoring,

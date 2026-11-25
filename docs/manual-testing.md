@@ -1,15 +1,31 @@
 # Manual nested verification
 
-The compositor now builds successfully. Before opening the first nested GUI,
-run `./scripts/validate.sh` from your own terminal, outside the restricted command
+The compositor builds successfully and the external Debug headless suite has
+passed 20/20; see [the validation record](external-debug-validation.md).
+Interactive nested GUI verification is still pending. Before opening it, run `./scripts/validate.sh` from your own terminal, outside the restricted command
 sandbox, and inspect every failed/skipped result. This checklist has
 **not** been performed in the current environment. Keep a terminal open in Niri.
 Do not install a session file or change Niri, services, autostart, application
 configuration, Island or Chroma.
 
+Full compiler/sanitizer validation (headless only):
+
 ```sh
 cd ~/Projects/rustwood-wm
-./build-debug/rustwood-wm --config config/default.toml --check-config
+./scripts/validate.sh
+```
+
+Reproduce the confirmed Debug suite:
+
+```sh
+meson test -C build-debug --print-errorlogs --num-processes 1
+```
+
+First manual nested launch from your existing Niri terminal:
+
+```sh
+cd ~/Projects/rustwood-wm
+./build-debug/rustwood-wm --config "$PWD/config/default.toml" --check-config
 ./scripts/run-nested.sh --debug
 ```
 
