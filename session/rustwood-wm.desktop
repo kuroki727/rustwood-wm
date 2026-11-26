@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Rustwood WM
+Comment=Floating Wayland desktop
+Exec=/usr/local/bin/rustwood-session
+TryExec=/usr/local/bin/rustwood-session
+Type=Application

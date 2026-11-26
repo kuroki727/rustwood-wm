@@ -16,7 +16,10 @@ if not binary.is_file():
     sys.exit(f"run-nested: build the compositor first: {binary}")
 # The backend uses the parent display. Only spawned applications get the new one.
 env["WLR_BACKENDS"] = "wayland"
-env["WLR_WL_OUTPUTS"] = "1"
+outputs = env.get("RUSTWOOD_NESTED_OUTPUTS", "1")
+if not outputs.isdecimal() or not 1 <= int(outputs) <= 8:
+    sys.exit("run-nested: RUSTWOOD_NESTED_OUTPUTS must be an integer from 1 to 8")
+env["WLR_WL_OUTPUTS"] = outputs
 env.pop("WAYLAND_SOCKET", None)
 logroot = root / "local" / "nested"
 logroot.mkdir(parents=True, exist_ok=True)

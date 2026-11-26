@@ -25,8 +25,7 @@ nested Wayland backend can keep using the existing session.
 
 The event loop is `wl_display_run`. SIGINT/SIGTERM are Wayland event-loop sources
 that terminate the display. SIGCHLD reaps spawned applications without blocking.
-Backend loss terminates the loop; GPU loss also requests shutdown. No polling
-threads or timers are used for compositor operation.
+Backend loss terminates the loop; GPU loss also requests shutdown. No polling threads are used. Output frame callbacks advance camera motion using a shared monotonic clock.
 
 Cleanup first marks shutdown, then disconnects clients (unmap/destroy listeners
 remove views/popups), detaches all server-level subscriptions, destroys the backend (outputs/input devices remove their
@@ -47,9 +46,11 @@ Backend events create output/input wrappers. Every wrapper unlinks its listeners
 and list entry before freeing itself. Callbacks borrow wlroots objects only for
 the duration of their documented lifetime.
 
-The scene root has background and window subtrees in that stacking order. Each
+The scene root contains the desktop background, layer-shell background/bottom,
+windows, and layer-shell top/overlay subtrees in that stacking order. Each
 output has a configured-color rectangle synchronized to its layout box. Each
-view owns a wrapper tree containing a wlroots xdg surface subtree. The wrapper
+view owns a wrapper tree containing a wlroots xdg surface subtree and four
+non-overlapping border rectangles. The wrapper
 stores a non-owning view pointer for hit testing, is disabled while unmapped,
 and is explicitly destroyed with the view. xdg helper subtrees follow protocol
 surface lifetimes. Popup helper trees are parented below their parent xdg tree;
@@ -61,8 +62,8 @@ Outputs select the preferred mode when available, initialize rendering, commit
 an enabled state and join the layout. Scene outputs follow layout positions.
 Frame events commit the scene then send frame completion timestamps. Output
 request-state events apply nested resize requests. Layout changes update
-backgrounds and move completely disconnected windows back into the visible
-layout. Destroying an output removes its wrapper and scene/layout associations.
+backgrounds and the camera projection; world positions are preserved even when
+windows no longer intersect an output. Destroying an output removes its wrapper and scene/layout associations.
 Closing the last Wayland nested output terminates the compositor; ordinary
 output removal is otherwise handled without changing parent desktop settings.
 
@@ -138,8 +139,10 @@ Lua can invoke a narrow action interface on the event-loop thread with owned
 handles rather than exporting raw wlroots pointers. IPC can use a user-owned
 Unix socket in XDG_RUNTIME_DIR, bounded messages and event-loop FD sources.
 Workspaces/layouts/rules can operate on view and policy metadata without taking
-over rendering or input device ownership. Decorations and layer-shell need
-separate scene layers and output usable-area computation. XWayland requires a
+over rendering or input device ownership. Layer-shell v4 has separate scene layers and exclusive/on-demand keyboard
+focus with restoration; wlroots scene helpers arrange anchors, margins and zones.
+Floating windows do not yet respect panel usable areas. Titlebars and complete
+popup placement/grab policy remain future work. XWayland requires a
 separate view adapter, opt-in process lifecycle and explicit child environment.
 Animations can schedule frames only while active.
 
@@ -148,3 +151,52 @@ they should not become core dependencies. A GUI configuration editor and
 environment profiles can use the same schema, candidate validation and atomic
 apply/rollback path as live reload. None of these future integrations are
 implemented in Phase 1.
+
+
+## Standalone session
+
+The same automatic backend serves nested, headless and hardware sessions. The
+returned `wlr_session` is borrowed; wlroots and its event-loop lifetime own it.
+Destroy listeners clear the borrowed pointer, and active listeners log seat
+release/resume. DRM/libinput/libseat remain wlroots responsibilities, with no
+second device manager. Physical sessions handle Ctrl+Alt+F1…F12 and skip commits
+while inactive. A session without an enabled monitor fails startup.
+
+`scripts/rustwood-session` sets an explicit DRM/libinput backend and isolated
+D-Bus session. It preserves PAM/logind seat/VT metadata. Only hardware sessions
+publish their created Wayland socket, and only the private bus receives activation
+environment updates. Nested backend parent environment behavior is unchanged.
+Install/removal owns a fixed set of paths with hashes, symlink refusal, preflight
+checks and atomic file replacement. See `standalone-session.md` for operational
+steps and unverified hardware behavior.
+
+## Infinite canvas
+
+See [Infinite Canvas MVP](infinite-canvas.md) for the coordinate contract, projection
+ownership, input inverse transform, Overview, validation and safe candidate workflow.
+The native xdg trees now belong to a separate world scene. The output scene contains
+projected surface mirrors between bottom and top layer-shell trees. Only projected
+boxes change with the camera; native client sizes and window world positions do not.
+
+## Camera motion
+
+`server.camera` is the displayed transform; `camera_target` is input intent.
+`camera.c` handles grabs, sensitivity, scroll accumulation and zoom anchors.
+`motion.c` integrates exponential following and optional friction analytically in
+seconds, without a clock, allocation or event-loop dependency. `canvas.c` owns
+coordinate conversion; hit testing always inverts the displayed camera.
+
+Output callbacks advance the shared elapsed-time clock before projecting and
+committing the scene. Mixed refresh rates do not add time twice and no output
+waits for another output's callback. Input wakes outputs; animation schedules
+successive output frames only while active. The existing wlroots scene damage
+covers old/new projected boxes; buffers, grid and input use the same transform.
+DRM seat suspension still skips output commits and resume requests fresh frames.
+There is no camera timer or independent fixed-rate animation loop. If an
+undamaged scene skips buffer submission, a per-output one-shot timer requests
+the next frame after the output refresh period instead of an immediate idle
+loop. Submitted buffers use the backend frame clock; receiving a frame cancels
+the fallback timer. Idle motion never arms it.
+
+See [Camera & Motion Polish](camera-motion.md) for parameters, validation,
+limitations and the separate manual-test release candidate.

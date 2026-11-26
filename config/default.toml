@@ -1,5 +1,6 @@
 [general]
 terminal = "kitty"
+launcher = "fuzzel"
 focus_follows_mouse = false
 
 [appearance]
@@ -14,8 +15,42 @@ options = "grp:alt_shift_toggle"
 
 [keybindings]
 "Super+Return" = "spawn_terminal"
+"Super+D" = "spawn_launcher"
 "Super+Q" = "close_window"
-"Super+Tab" = "cycle_focus"
+"Super+Tab" = "overview"
 "Super+Shift+Q" = "exit"
 "Super+Button1" = "move_window"
 "Super+Button3" = "resize_window"
+
+"Alt+Button1" = "pan_camera"
+"Alt+ScrollUp" = "zoom_in"
+"Alt+ScrollDown" = "zoom_out"
+"Super+Left" = "camera_left"
+"Super+Right" = "camera_right"
+"Super+Up" = "camera_up"
+"Super+Down" = "camera_down"
+"Super+Home" = "camera_home"
+"Super+0" = "zoom_reset"
+"Super+F" = "fullscreen"
+
+[camera]
+# Grid, HUD and input tracing; restart to apply (no live reload).
+diagnostics = false
+pan_sensitivity = 0.65
+pan_smoothing = true
+pan_response_ms = 35.0
+zoom_sensitivity = 0.08
+zoom_smoothing = true
+zoom_response_ms = 120.0
+zoom_to_cursor = true
+min_zoom = 0.20
+max_zoom = 3.00
+default_zoom = 1.00
+inertia = false
+inertia_friction = 8.0
+pan_step = 200.0
+overview_padding = 40.0
+
+[animations]
+enabled = true
+reduced_motion = false

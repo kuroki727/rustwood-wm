@@ -4,8 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <wlr/backend/session.h>
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_pointer.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
 void keyboard_focus(struct server *s, struct wlr_surface *surface) {
     struct wlr_keyboard *wlr = wlr_seat_get_keyboard(s->seat);
     struct wlr_keyboard_modifiers mods = {0};
@@ -34,7 +36,9 @@ static void modifiers(struct wl_listener *listener, void *data) {
 }
 void action_run(struct server *s, enum action action) {
     switch (action) {
-    case ACT_TERMINAL: {
+    case ACT_TERMINAL:
+    case ACT_LAUNCHER: {
+        const char *program = action == ACT_TERMINAL ? s->config.terminal : s->config.launcher;
         pid_t pid = fork();
         if (pid < 0) {
             log_msg(LOG_ERROR, "fork failed");
@@ -60,12 +64,16 @@ void action_run(struct server *s, enum action action) {
             unsetenv("NIRI_SOCKET");
             unsetenv("SWAYSOCK");
             unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
-            execlp(s->config.terminal, s->config.terminal, (char *)NULL);
-            perror("rustwood: terminal exec");
+            execlp(program, program, (char *)NULL);
+            perror(program);
             _exit(127);
         }
         break;
     }
+    case ACT_FULLSCREEN:
+        if (s->focused)
+            view_set_fullscreen(s->focused, !s->focused->is_fullscreen);
+        break;
     case ACT_CLOSE:
         if (s->focused)
             wlr_xdg_toplevel_send_close(s->focused->xdg);
@@ -77,6 +85,7 @@ void action_run(struct server *s, enum action action) {
         wl_display_terminate(s->display);
         break;
     default:
+        camera_action(s, action);
         break;
     }
 }
@@ -97,14 +106,27 @@ static void key(struct wl_listener *listener, void *data) {
         int n = xkb_keymap_key_get_syms_by_level(kb->wlr->keymap, e->keycode + 8, 0, 0, &syms);
         uint32_t mods =
             wlr_keyboard_get_modifiers(kb->wlr) & ~(WLR_MODIFIER_CAPS | WLR_MODIFIER_MOD2);
+        /* VT keys are session controls; nested backends never intercept them. */
+        if (s->session && (mods & (WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT)) ==
+                              (WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT)) {
+            for (int j = 0; j < n; j++) {
+                if (syms[j] >= XKB_KEY_F1 && syms[j] <= XKB_KEY_F12) {
+                    handled = true;
+                    if (!wlr_session_change_vt(s->session, syms[j] - XKB_KEY_F1 + 1))
+                        log_msg(LOG_WARN, "VT switch failed");
+                }
+            }
+        }
         for (size_t i = 0; i < s->config.binding_count && !handled; i++) {
             struct binding *b = &s->config.bindings[i];
-            if (b->button || b->modifiers != mods)
+            if (b->button || b->scroll || b->modifiers != mods)
                 continue;
             for (int j = 0; j < n; j++)
                 if (xkb_keysym_to_lower(syms[j]) == xkb_keysym_to_lower(b->sym)) {
                     if (e->keycode < KEY_CNT)
                         kb->consumed[e->keycode] = true;
+                    if (s->config.diagnostics)
+                        log_msg(LOG_INFO, "input keycode=%u modifiers=%u action=%d", e->keycode, mods, b->action);
                     action_run(s, b->action);
                     handled = true;
                     break;
@@ -147,6 +169,8 @@ static void destroy(struct wl_listener *listener, void *data) {
 void input_new(struct wl_listener *listener, void *data) {
     struct server *s = wl_container_of(listener, s, new_input);
     struct wlr_input_device *device = data;
+    if (s->config.diagnostics)
+        log_msg(LOG_INFO, "input attached type=%u name=%s", device->type, device->name);
     if (device->type == WLR_INPUT_DEVICE_POINTER)
         pointer_add(s, device);
     else if (device->type == WLR_INPUT_DEVICE_KEYBOARD) {
@@ -176,7 +200,9 @@ void input_new(struct wl_listener *listener, void *data) {
         rw_listen(&device->events.destroy, &kb->destroy, destroy);
         wl_list_insert(&s->keyboards, &kb->link);
         wlr_seat_set_keyboard(s->seat, kb->wlr);
-        if (s->focused)
+        if (s->layer_focus)
+            keyboard_focus(s, s->layer_focus);
+        else if (s->focused)
             keyboard_focus(s, s->focused->xdg->base->surface);
     }
     input_update_capabilities(s);

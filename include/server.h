@@ -1,6 +1,8 @@
 #ifndef RW_SERVER_H
 #define RW_SERVER_H
+#include "canvas.h"
 #include "config.h"
+#include "motion.h"
 #include "policy.h"
 #include <linux/input-event-codes.h>
 #include <wayland-server-core.h>
@@ -19,7 +21,12 @@ struct view {
     struct server *server;
     struct focus_node focus;
     struct wlr_xdg_toplevel *xdg;
-    struct wlr_scene_tree *tree;
+    struct wlr_scene_tree *tree, *projection;
+    struct point world;
+    bool is_fullscreen;
+    struct wlr_box fullscreen_box;
+    int restore_width, restore_height;
+    struct wlr_scene_rect *border[4];
     struct wl_listener map, unmap, commit, destroy, move, resize, maximize, fullscreen;
 };
 struct output {
@@ -27,6 +34,15 @@ struct output {
     struct wl_list link;
     struct wlr_output *wlr;
     struct wlr_scene_rect *background;
+    struct wlr_scene_buffer *grid, *hud;
+    struct camera diag_camera;
+    struct point diag_velocity;
+    struct wlr_box diag_box;
+    char diag_label[192], diag_metrics[192];
+    bool diag_active;
+    unsigned grid_generation;
+    double frame_updated, frame_ms;
+    struct wl_event_source *motion_frame_timer;
     struct wl_listener frame, request_state, destroy;
 };
 struct keyboard {
@@ -45,10 +61,24 @@ struct server {
     struct config config;
     struct wl_display *display;
     struct wlr_backend *backend;
+    struct wlr_session *session;
+    struct wl_listener session_active, session_destroy;
     struct wlr_renderer *renderer;
     struct wlr_allocator *allocator;
-    struct wlr_scene *scene;
-    struct wlr_scene_tree *backgrounds, *windows;
+    struct wlr_scene *scene, *world_scene;
+    struct camera camera, camera_target, camera_saved;
+    struct camera_motion camera_motion;
+    bool overview, camera_animating;
+    double camera_updated, camera_input_time;
+    struct point camera_velocity, camera_pan_delta;
+    uint32_t camera_pan_time;
+    int camera_zoom_direction;
+    struct wl_list projections;
+    struct wlr_scene_tree *diagnostic_grid, *diagnostic_hud;
+    struct wlr_scene_tree *backgrounds, *windows, *projected_windows, *layers[4];
+    struct wl_list layer_views;
+    struct wlr_surface *layer_focus;
+    struct wl_listener new_layer;
     struct wlr_output_layout *layout;
     struct wlr_scene_output_layout *scene_layout;
     struct wlr_cursor *cursor;
@@ -60,6 +90,7 @@ struct server {
     enum action grab_mode;
     uint32_t grab_button, resize_edges;
     double grab_x, grab_y;
+    struct point grab_world;
     struct geometry grab_geometry;
     bool shutting_down, failed;
     bool pointer_consumed[KEY_CNT];
@@ -85,10 +116,27 @@ bool input_init(struct server *s);
 void toplevel_new(struct wl_listener *listener, void *data);
 void popup_new(struct wl_listener *listener, void *data);
 void view_focus(struct view *view);
+void layer_new(struct wl_listener *listener, void *data);
+void layers_arrange(struct server *s);
+void layer_restore_focus(struct server *s);
 void view_cycle(struct server *s);
 void view_begin_interactive(struct view *v, enum action mode, uint32_t edges, uint32_t button);
 struct view *view_at(struct server *s, double x, double y, struct wlr_surface **surface, double *sx,
                      double *sy);
 void pointer_update(struct server *s, uint32_t time);
+void diagnostics_refresh(struct server *s);
+void camera_refresh(struct server *s);
+void camera_frame(struct server *s);
+void camera_pan(struct server *s, double dx, double dy, uint32_t time);
+void camera_pan_end(struct server *s);
+void camera_zoom(struct server *s, double steps);
+void camera_reflow(struct server *s);
+void camera_set(struct server *s, struct camera camera, bool animate);
+void camera_action(struct server *s, enum action action);
+void camera_select(struct server *s, struct view *v);
+bool camera_init(struct server *s);
+void view_fullscreen_reflow(struct server *s);
+void view_set_fullscreen(struct view *v, bool enabled);
+void view_set_world(struct view *v, double x, double y);
 void action_run(struct server *s, enum action action);
 #endif

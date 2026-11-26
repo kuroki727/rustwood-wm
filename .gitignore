@@ -1,4 +1,35 @@
+# Build trees and local validation/candidate artifacts
 /build*/
 /local/
+/subprojects/packagecache/
+/target/
+
+# Compiler output
+*.o
+*.a
+*.so
+*.so.*
 *.core
+/core
+/core.*
+
+# Python and editor caches
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+*.swp
+*.swo
+*~
+
+# Logs, backups, private environment and local configuration
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej
+.env
+.env.*
+/config/local*.toml
+/config/personal*.toml
+/config/*.private.toml

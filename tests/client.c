@@ -1,4 +1,5 @@
 /* A real wl_shm/xdg-shell client for headless lifecycle and focus testing. */
+#include "layer-shell-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 #include <fcntl.h>
 #include <signal.h>
@@ -22,6 +23,7 @@ struct client {
     struct wl_compositor *compositor;
     struct wl_shm *shm;
     struct xdg_wm_base *shell;
+    struct zwlr_layer_shell_v1 *layers;
     struct wl_seat *seat;
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
@@ -58,6 +60,8 @@ static void global(void *data, struct wl_registry *registry, uint32_t name, cons
         c->compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 4);
     else if (!strcmp(interface, wl_shm_interface.name))
         c->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
+    else if (!strcmp(interface, zwlr_layer_shell_v1_interface.name))
+        c->layers = wl_registry_bind(registry, name, &zwlr_layer_shell_v1_interface, 4);
     else if (!strcmp(interface, xdg_wm_base_interface.name)) {
         c->negotiated_version = version < c->requested_version ? version : c->requested_version;
         c->shell = wl_registry_bind(registry, name, &xdg_wm_base_interface, c->negotiated_version);
@@ -316,7 +320,8 @@ static void configure_bounds(void *data, struct xdg_toplevel *top, int32_t width
 static void wm_capabilities(void *data, struct xdg_toplevel *top, struct wl_array *capabilities) {
     struct window *w = data;
     CHECK(xdg_toplevel_get_version(top) >= XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION);
-    CHECK(capabilities->size == 0); /* Rustwood supports neither maximize nor fullscreen. */
+    CHECK(capabilities->size == sizeof(uint32_t));
+    CHECK(*(uint32_t *)capabilities->data == XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN);
     w->capabilities_received = true;
 }
 static const struct xdg_toplevel_listener top_listener = {.configure = top_configure,
@@ -470,6 +475,69 @@ static void popup_test(struct client *c, struct window *parent, struct wl_buffer
     wl_surface_destroy(surface);
     sync_client(c);
 }
+struct layer_state {
+    bool configured;
+    uint32_t width, height;
+};
+static void layer_configure(void *data, struct zwlr_layer_surface_v1 *surface, uint32_t serial,
+                            uint32_t width, uint32_t height) {
+    struct layer_state *state = data;
+    state->configured = true;
+    state->width = width;
+    state->height = height;
+    zwlr_layer_surface_v1_ack_configure(surface, serial);
+}
+static void layer_closed(void *data, struct zwlr_layer_surface_v1 *surface) {
+    (void)data;
+    (void)surface;
+    CHECK(false);
+}
+static const struct zwlr_layer_surface_v1_listener layer_events = {
+    .configure = layer_configure,
+    .closed = layer_closed,
+};
+static void layer_test(struct client *c, struct wl_buffer *buffer, struct window *parent,
+                       bool interactive) {
+    CHECK(c->layers);
+    struct wl_surface *surface = wl_compositor_create_surface(c->compositor);
+    struct zwlr_layer_surface_v1 *layer = zwlr_layer_shell_v1_get_layer_surface(
+        c->layers, surface, NULL, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "rustwood-test-launcher");
+    struct layer_state state = {0};
+    zwlr_layer_surface_v1_add_listener(layer, &layer_events, &state);
+    zwlr_layer_surface_v1_set_size(layer, 320, 240);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+    wl_surface_commit(surface);
+    sync_client(c);
+    CHECK(state.configured && state.width == 320 && state.height == 240);
+    for (int i = 0; i < 2; i++) {
+        wl_surface_attach(surface, buffer, 0, 0);
+        wl_surface_damage(surface, 0, 0, 320, 240);
+        wl_surface_commit(surface);
+        sync_client(c);
+        if (interactive)
+            CHECK(c->keyboard_focus == surface);
+        driver_command(c, 'L');
+        wl_surface_attach(surface, NULL, 0, 0);
+        wl_surface_commit(surface);
+        sync_client(c);
+        if (interactive)
+            CHECK(c->keyboard_focus == parent->surface);
+        if (i == 0) {
+            state.configured = false;
+            zwlr_layer_surface_v1_set_size(layer, 320, 240);
+            zwlr_layer_surface_v1_set_keyboard_interactivity(
+                layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+            wl_surface_commit(surface);
+            sync_client(c);
+            CHECK(state.configured);
+        }
+    }
+    zwlr_layer_surface_v1_destroy(layer);
+    wl_surface_destroy(surface);
+    sync_client(c);
+    driver_command(c, 'J');
+}
 static void timeout_client(int sig) {
     (void)sig;
     static const char message[] =
@@ -531,6 +599,12 @@ int main(int argc, char **argv) {
             break;
         }
         driver_command(&c, 'S');
+        if (i == 0 && interactive) {
+            unsigned presses = c.pointer_presses, releases = c.pointer_releases, axes = c.pointer_axes;
+            driver_command(&c, 'g');
+            CHECK(c.pointer_presses == presses && c.pointer_releases == releases && c.pointer_axes == axes);
+        }
+        if (i == 0) driver_command(&c, 'B');
         driver_command(&c, 'C');
         if (c.control >= 0)
             CHECK(a.active && !b.active);
@@ -601,6 +675,7 @@ int main(int argc, char **argv) {
             driver_command(&c, 'C');
             CHECK(c.capabilities == 0 && !c.pointer && !c.keyboard);
         }
+        layer_test(&c, buffer, &b, interactive);
         popup_test(&c, &b, buffer, false);
         if (interactive)
             driver_command(&c, 'D');
@@ -632,6 +707,7 @@ int main(int argc, char **argv) {
         wl_seat_release(c.seat);
     else
         wl_seat_destroy(c.seat);
+    zwlr_layer_shell_v1_destroy(c.layers);
     xdg_wm_base_destroy(c.shell);
     wl_shm_destroy(c.shm);
     wl_compositor_destroy(c.compositor);
