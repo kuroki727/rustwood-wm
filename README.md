@@ -6,13 +6,12 @@ precedence over decoration. Nine numbered workspaces share the monitor layout;
 windows keep output-relative positions. No automatic tiling, panel, launcher UI,
 widgets, shaders or compositor animations are included.
 
-**Status:** redesign candidate. The first external Debug/Release/UBSan run had
-23 PASS / 2 FAIL; ASan with leak detection had 21 PASS / 4 FAIL. Socket selection,
-X11 lifecycle assertions and failure reporting have been repaired and regression
-tested where the sandbox permits. EGL/Mesa leak attribution still requires the
-strict external rerun; those tests remain mandatory. The old SDDM installation
-is retained. See [failure investigation](docs/external-failures.md) and the
-[initial validation record](docs/validation.md).
+**Status:** floating Release candidate. The remaining external failure was a
+confirmed scene ownership bug on XWayland shutdown; it has been fixed with a
+helper/parent destruction regression. An exact external Mesa EGL retention
+exception applies only to two isolated renderer probes; LSan stays enabled.
+See [current acceptance and remaining limits](docs/final-candidate.md).
+The previous installed session is retained until focused acceptance succeeds.
 
 ## Build and test
 
@@ -127,6 +126,18 @@ The parent compositor may intercept Super shortcuts. No parent configuration is
 changed. Stop the printed child PID or press Ctrl+C in its launcher terminal.
 
 ## Install and roll back
+
+For the repaired candidate on the current machine, focused acceptance can finish
+the authorized upgrade and publication in one ordinary Wayland terminal:
+
+```sh
+python3 scripts/accept-floating.py --install --publish
+```
+
+It runs Release/ASan suites, changed Debug/UBSan lifecycle tests and the Release
+nested session before asking sudo for installation. It saves rollback and checks
+the remote branch before pushing. [Exact scope](docs/final-candidate.md).
+
 
 For an existing installed Rustwood WM session, use the checked upgrade:
 
