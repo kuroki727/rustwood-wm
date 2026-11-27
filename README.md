@@ -6,11 +6,13 @@ precedence over decoration. Nine numbered workspaces share the monitor layout;
 windows keep output-relative positions. No automatic tiling, panel, launcher UI,
 widgets, shaders or compositor animations are included.
 
-**Status:** redesign candidate. Debug/Release, ASan without LSan, and UBSan build
-and pass the available socket-free checks. Real-client tests are blocked in the
-agent sandbox. The installed SDDM session remains the previous release until the
-complete external validation and upgrade have succeeded. See
-[the validation record](docs/validation.md); old-release results do not apply.
+**Status:** redesign candidate. The first external Debug/Release/UBSan run had
+23 PASS / 2 FAIL; ASan with leak detection had 21 PASS / 4 FAIL. Socket selection,
+X11 lifecycle assertions and failure reporting have been repaired and regression
+tested where the sandbox permits. EGL/Mesa leak attribution still requires the
+strict external rerun; those tests remain mandatory. The old SDDM installation
+is retained. See [failure investigation](docs/external-failures.md) and the
+[initial validation record](docs/validation.md).
 
 ## Build and test
 
