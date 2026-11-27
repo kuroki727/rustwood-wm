@@ -101,13 +101,21 @@ int main(int argc, char **argv) {
     char command;
     assert(read(STDIN_FILENO, &command, 1) == 1);
     bool crash = argc > 1 && !strcmp(argv[1], "--crash");
+    if (crash) {
+        struct wl_proxy *proxies[] = {(struct wl_proxy *)c.role,    (struct wl_proxy *)c.surface,
+                                      (struct wl_proxy *)c.buffer,  (struct wl_proxy *)c.lock,
+                                      (struct wl_proxy *)c.manager, (struct wl_proxy *)c.output,
+                                      (struct wl_proxy *)c.shm,     (struct wl_proxy *)c.compositor,
+                                      (struct wl_proxy *)registry};
+        for (size_t i = 0; i < sizeof(proxies) / sizeof(*proxies); i++)
+            wl_proxy_destroy(proxies[i]);
+        wl_display_disconnect(c.display);
+        return 0;
+    }
     ext_session_lock_surface_v1_destroy(c.role);
     wl_surface_destroy(c.surface);
     wl_buffer_destroy(c.buffer);
-    if (crash)
-        wl_proxy_destroy((struct wl_proxy *)c.lock);
-    else
-        ext_session_lock_v1_unlock_and_destroy(c.lock);
+    ext_session_lock_v1_unlock_and_destroy(c.lock);
     ext_session_lock_manager_v1_destroy(c.manager);
     wl_output_destroy(c.output);
     wl_shm_destroy(c.shm);

@@ -43,5 +43,6 @@ int main(int argc, char **argv) {
         if (!created)
             return 1;
     }
+    puts("renderer lifecycle complete");
     return 0;
 }

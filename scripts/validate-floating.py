@@ -36,7 +36,7 @@ def run(command, log, env=None, timeout=None):
     return code
 
 
-def matrix(directory, kind):
+def matrix(directory, kind, selected=()):
     build = f'build-floating-{kind}'
     env = os.environ.copy()
     # Explicit, recorded options: callers cannot accidentally disable leak/UB checks.
@@ -52,6 +52,8 @@ def matrix(directory, kind):
     commands = [('setup', setup), ('compile', ['meson', 'compile', '-C', build]),
                 ('test', ['meson', 'test', '-C', build, '--print-errorlogs',
                           '--max-lines', '0', '--num-processes', '1'])]
+    if selected:
+        commands[-1][1].extend(selected)
     stages = {}
     (directory / f'{kind}-tests.json').unlink(missing_ok=True)
     with (directory / f'{kind}.log').open('w') as log:
@@ -71,13 +73,14 @@ def matrix(directory, kind):
     if stages.get('setup') == 0:
         expected = json.loads(subprocess.check_output(
             ['meson', 'introspect', build, '--tests'], cwd=ROOT, text=True))
-    expected_names = {row['name'] for row in expected}
+    available_names = {row['name'] for row in expected}
+    expected_names = set(selected) if selected else available_names
     names = {row['name'].split(':', 1)[-1] for row in rows}
     # Meson prefixes names with project/suite. Length and names must both agree.
-    passed = (stages.get('test') == 0 and bool(expected_names)
+    passed = (stages.get('test') == 0 and bool(expected_names) and expected_names <= available_names
               and len(rows) == len(expected_names) and names == expected_names
               and all(row.get('result') == 'OK' for row in rows))
-    result = dict(passed=passed, stages=stages, tests=len(rows),
+    result = dict(passed=passed, stages=stages, tests=len(rows), selected=list(selected),
                   results={row['name']: row.get('result') for row in rows})
     print(f'{kind}: ' + ('PASS' if passed else f'INCOMPLETE/FAIL; see {directory / (kind + ".log")}'), flush=True)
     return result
@@ -114,15 +117,15 @@ def main():
         env = dict(os.environ, ASAN_OPTIONS='halt_on_error=1:abort_on_error=1:detect_leaks=1')
         env.pop('LSAN_OPTIONS', None)
         with (directory / 'driver-repeated.log').open('w') as log:
-            diagnostics['repeated'] = run([str(ROOT / 'build-floating-address/wlroots-renderer-probe'),
+            diagnostics['repeated'] = run([sys.executable, str(ROOT / 'tests/lsan_scope.py'), str(ROOT / 'build-floating-address/wlroots-renderer-probe'),
                                            '--repeat', '3'], log, env=env, timeout=45)
         with (directory / 'driver-renderer-first.log').open('w') as log:
-            diagnostics['renderer_first'] = run([str(ROOT / 'build-floating-address/wlroots-renderer-probe'),
+            diagnostics['renderer_first'] = run([sys.executable, str(ROOT / 'tests/lsan_scope.py'), str(ROOT / 'build-floating-address/wlroots-renderer-probe'),
                                                  '--renderer-first'], log, env=env, timeout=30)
         mesa = Path('/usr/share/glvnd/egl_vendor.d/50_mesa.json')
         if mesa.exists():
             with (directory / 'driver-mesa-only.log').open('w') as log:
-                diagnostics['mesa_only'] = run([str(ROOT / 'build-floating-address/wlroots-renderer-probe')],
+                diagnostics['mesa_only'] = run([sys.executable, str(ROOT / 'tests/lsan_scope.py'), str(ROOT / 'build-floating-address/wlroots-renderer-probe')],
                     log, env=dict(env, __EGL_VENDOR_LIBRARY_FILENAMES=str(mesa)), timeout=30)
     changed = before != sources()
     binary = ROOT / 'build-floating-release/rustwood-wm'

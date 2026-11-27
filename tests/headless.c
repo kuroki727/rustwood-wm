@@ -686,6 +686,7 @@ int main(int argc, char **argv) {
     log_init(false);
     if (!strcmp(argv[1], "--renderer-fallback")) {
         renderer_fallback();
+        puts("renderer lifecycle complete");
         return 0;
     }
     if (!strcmp(argv[1], "--lifecycle")) {

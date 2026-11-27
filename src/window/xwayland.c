@@ -1,3 +1,4 @@
+#include "scene.h"
 #include "server.h"
 #include <fnmatch.h>
 #include <stdio.h>
@@ -9,7 +10,7 @@ struct xview {
     struct server *server;
     struct wl_list link;
     struct wlr_xwayland_surface *x;
-    struct wlr_scene_tree *tree;
+    struct scene_tree_ref scene;
     struct output *output;
     unsigned workspace;
     bool mapped, minimized, maximized, fullscreen;
@@ -18,12 +19,12 @@ struct xview {
         resize, minimize, maximize, full, geometry;
 };
 static void refresh(struct xview *v) {
-    if (v->tree) {
-        wlr_scene_node_set_position(&v->tree->node, v->x->x, v->x->y);
-        wlr_scene_node_set_enabled(&v->tree->node, v->mapped && !v->minimized &&
-                                                       v->workspace == v->server->workspace &&
-                                                       v->output && v->output->wlr->enabled);
-        wlr_scene_node_reparent(&v->tree->node,
+    if (v->scene.tree) {
+        wlr_scene_node_set_position(&v->scene.tree->node, v->x->x, v->x->y);
+        wlr_scene_node_set_enabled(&v->scene.tree->node, v->mapped && !v->minimized &&
+                                                             v->workspace == v->server->workspace &&
+                                                             v->output && v->output->wlr->enabled);
+        wlr_scene_node_reparent(&v->scene.tree->node,
                                 v->fullscreen ? v->server->fullscreen_windows : v->server->windows);
     }
 }
@@ -44,7 +45,7 @@ static void focus(struct xview *v) {
     wlr_xwayland_surface_activate(v->x, true);
     if (!s->layer_focus)
         keyboard_focus(s, v->x->surface);
-    wlr_scene_node_raise_to_top(&v->tree->node);
+    wlr_scene_node_raise_to_top(&v->scene.tree->node);
 }
 unsigned xwayland_visible_count(struct server *s) {
     unsigned count = 0;
@@ -125,8 +126,8 @@ static void configure(struct xview *v, struct geometry g) {
     if (g.height > 65535)
         g.height = 65535;
     wlr_xwayland_surface_configure(v->x, g.x, g.y, g.width, g.height);
-    if (v->tree)
-        wlr_scene_node_set_position(&v->tree->node, g.x, g.y);
+    if (v->scene.tree)
+        wlr_scene_node_set_position(&v->scene.tree->node, g.x, g.y);
 }
 static struct geometry geometry(struct xview *v) {
     return (struct geometry){v->x->x, v->x->y, v->x->width, v->x->height};
@@ -439,12 +440,13 @@ static void unmap(struct wl_listener *l, void *data) {
 static void associate(struct wl_listener *l, void *data) {
     (void)data;
     struct xview *v = wl_container_of(l, v, associate);
-    v->tree = wlr_scene_subsurface_tree_create(v->server->windows, v->x->surface);
-    if (!v->tree) {
+    scene_tree_ref_init(&v->scene,
+                        wlr_scene_subsurface_tree_create(v->server->windows, v->x->surface));
+    if (!v->scene.tree) {
         server_fail(v->server, "XWayland scene allocation failed");
         return;
     }
-    wlr_scene_node_set_enabled(&v->tree->node, false);
+    wlr_scene_node_set_enabled(&v->scene.tree->node, false);
     rw_listen(&v->x->surface->events.map, &v->map, map);
     rw_listen(&v->x->surface->events.unmap, &v->unmap, unmap);
 }
@@ -453,9 +455,7 @@ static void dissociate(struct wl_listener *l, void *data) {
     struct xview *v = wl_container_of(l, v, dissociate);
     rw_unlisten(&v->map);
     rw_unlisten(&v->unmap);
-    if (v->tree)
-        wlr_scene_node_destroy(&v->tree->node);
-    v->tree = NULL;
+    scene_tree_ref_finish(&v->scene);
 }
 static void destroy(struct wl_listener *l, void *data) {
     (void)data;

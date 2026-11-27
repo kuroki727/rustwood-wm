@@ -43,6 +43,7 @@ if get_option('compositor')
         'rustwood-core',
         [
             'src/core/server.c',
+            'src/core/scene.c',
             'src/core/runtime.c',
             'src/core/protocols.c',
             'src/window/xwayland.c',
@@ -85,6 +86,10 @@ if get_option('compositor')
         include_directories: inc, dependencies: [wlr, wayland, xkb, math, threads],
         link_with: [compositor_core, policy, toml], c_args: ['-DWLR_USE_UNSTABLE'])
     test('xwayland-lifecycle', x_lifecycle, timeout: 30)
+    scene_lifetime = executable('scene-lifetime', 'tests/scene-lifetime.c',
+        include_directories: inc, dependencies: [wlr, wayland, xkb, math, threads],
+        link_with: [compositor_core, policy, toml], c_args: ['-DWLR_USE_UNSTABLE'])
+    test('scene-lifetime', scene_lifetime, timeout: 20)
     client_header = custom_target(
         'xdg-shell-client-header',
         input: xdg_xml,
@@ -124,8 +129,9 @@ if get_option('compositor')
     xclient = executable('x11-client', 'tests/x11-client.c', dependencies: dependency('xcb'))
     renderer_probe = executable('wlroots-renderer-probe', 'tests/renderer_probe.c',
         dependencies: [wlr, wayland], c_args: ['-DWLR_USE_UNSTABLE'])
-    test('wlroots-renderer-probe', renderer_probe, suite: 'driver-diagnostics', timeout: 30)
-    test('headless-renderer-fallback', harness, args: ['--renderer-fallback'], timeout: 30)
+    python = find_program('python3')
+    test('wlroots-renderer-probe', python, args: [files('tests/lsan_scope.py'), renderer_probe], suite: 'driver-diagnostics', timeout: 30)
+    test('headless-renderer-fallback', python, args: [files('tests/lsan_scope.py'), harness, '--renderer-fallback'], timeout: 30)
     test('headless-lifecycle', harness, args: ['--lifecycle'], timeout: 30)
     test('headless-paired', harness, args: [client], timeout: 60)
     foreach version : ['1', '2', '4', '5', '6', '7']
@@ -152,6 +158,7 @@ if get_option('compositor')
         )
     endforeach
     python = find_program('python3')
+    test('lsan-exception-policy', python, args: [files('tests/lsan-policy.py')], timeout: 20)
     test('test-infrastructure', python, args: [files('tests/infrastructure.py')], timeout: 20)
     test('upgrade-rollback', python, args: [files('tests/upgrade.py')], timeout: 20)
     test('runtime-integration', python, args: [files('tests/runtime.py'), compositor, client, locker], timeout: 60)

@@ -71,6 +71,8 @@ with tempfile.TemporaryDirectory(prefix='rustwood-runtime-') as tmp:
                     if test(s):return s
                     assert p.poll() is None and time.monotonic()<deadline,s
                     time.sleep(.01)
+            startup_rss=int(Path(f'/proc/{p.pid}/statm').read_text().split()[1])*os.sysconf('SC_PAGESIZE')/1048576
+            print(json.dumps(dict(mode='nested-startup' if nested else 'headless-startup',rss_mib=startup_rss,clients='none, lazy XWayland not started')),flush=True)
             command('workspace_9');assert status()['workspace']==9
             command('workspace_1');assert status()['workspace']==1
             generation=status()['generation']
@@ -162,7 +164,8 @@ with tempfile.TemporaryDirectory(prefix='rustwood-runtime-') as tmp:
             print(json.dumps(dict(mode='nested' if nested else 'headless',rss_mib=rss,
                 seconds=elapsed,cpu_percent_one_core=100*used/elapsed,
                 idle_frame_callbacks=after['frames']-before['frames'],idle_buffer_commits=0)))
-            p.terminate();assert p.wait(timeout=5)==0
+            p.terminate();exit_code=p.wait(timeout=5)
+            assert exit_code==0,('compositor shutdown failed',exit_code)
             ctl.close()
             assert not path.exists(),'IPC socket leaked'
             print('PASS: IPC, 9 workspaces, geometry requests, invalid/atomic/SIGHUP reload, lock/unlock/crash/recovery, idle, cleanup')

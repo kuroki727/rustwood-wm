@@ -1,3 +1,4 @@
+#include "scene.h"
 #include "server.h"
 #include <stdlib.h>
 #include <wlr/types/wlr_buffer.h>
@@ -82,7 +83,7 @@ struct lock_surface {
     struct server *server;
     struct wl_list link;
     struct wlr_session_lock_surface_v1 *surface;
-    struct wlr_scene_tree *tree;
+    struct scene_tree_ref scene;
     struct wl_listener map, destroy;
 };
 void lock_reflow(struct server *s) {
@@ -95,7 +96,8 @@ void lock_reflow(struct server *s) {
     struct lock_surface *v;
     wl_list_for_each(v, &s->lock_surfaces, link) {
         wlr_output_layout_get_box(s->layout, v->surface->output, &box);
-        wlr_scene_node_set_position(&v->tree->node, box.x, box.y);
+        if (v->scene.tree)
+            wlr_scene_node_set_position(&v->scene.tree->node, box.x, box.y);
         wlr_session_lock_surface_v1_configure(v->surface, box.width, box.height);
     }
 }
@@ -120,7 +122,7 @@ static void lock_surface_destroy(struct wl_listener *l, void *data) {
     rw_unlisten(&v->map);
     rw_unlisten(&v->destroy);
     wl_list_remove(&v->link);
-    wlr_scene_node_destroy(&v->tree->node);
+    scene_tree_ref_finish(&v->scene);
     free(v);
 }
 static void lock_new_surface(struct wl_listener *l, void *data) {
@@ -133,8 +135,9 @@ static void lock_new_surface(struct wl_listener *l, void *data) {
     }
     v->server = s;
     v->surface = surface;
-    v->tree = wlr_scene_subsurface_tree_create(s->lock_tree, surface->surface);
-    if (!v->tree) {
+    scene_tree_ref_init(&v->scene,
+                        wlr_scene_subsurface_tree_create(s->lock_tree, surface->surface));
+    if (!v->scene.tree) {
         free(v);
         wl_client_post_no_memory(wl_resource_get_client(surface->resource));
         return;
