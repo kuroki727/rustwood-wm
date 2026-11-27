@@ -6,12 +6,10 @@ precedence over decoration. Nine numbered workspaces share the monitor layout;
 windows keep output-relative positions. No automatic tiling, panel, launcher UI,
 widgets, shaders or compositor animations are included.
 
-**Status:** floating Release candidate. The remaining external failure was a
-confirmed scene ownership bug on XWayland shutdown; it has been fixed with a
-helper/parent destruction regression. An exact external Mesa EGL retention
-exception applies only to two isolated renderer probes; LSan stays enabled.
-See [current acceptance and remaining limits](docs/final-candidate.md).
-The previous installed session is retained until focused acceptance succeeds.
+**Status:** floating Release validated with real clients and a nested session.
+See [acceptance results and measured limits](docs/acceptance.md) and the
+[scoped external EGL exception](docs/lsan-egl-exception.md). Physical DRM/T480
+validation remains separate; other installed sessions are unchanged.
 
 ## Build and test
 
