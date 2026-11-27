@@ -144,6 +144,7 @@ void view_refresh(struct view *v);
 void view_redecorate(struct server *s);
 bool xwayland_cycle(struct server *s);
 unsigned xwayland_visible_count(struct server *s);
+void xwayland_inspect(struct server *s, char *text, size_t size);
 void xwayland_pointer_focus(struct server *s, struct wlr_surface *surface);
 void views_reflow(struct server *s);
 void view_set_position(struct view *v, int x, int y);

@@ -269,6 +269,8 @@ static int ipc_ready(int fd, uint32_t mask, void *data) {
                      (unsigned long long)frames, (unsigned long long)buffers, r->generation,
                      r->running ? "true" : "false", s->locked ? "true" : "false",
                      !strcmp(r->last_result, "ok") ? "true" : "false");
+        } else if (!strcmp(command, "xinspect")) {
+            xwayland_inspect(s, reply, sizeof(reply));
         } else {
             enum action action;
             if (s->locked)

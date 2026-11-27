@@ -81,6 +81,10 @@ if get_option('compositor')
     benchmark = executable('idle-benchmark', ['tests/benchmark.c', xdg_header],
         include_directories: inc, dependencies: [wlr, wayland, xkb, math, threads],
         link_with: [compositor_core, policy, toml], c_args: ['-DWLR_USE_UNSTABLE'])
+    x_lifecycle = executable('xwayland-lifecycle', ['tests/xwayland-lifecycle.c', xdg_header],
+        include_directories: inc, dependencies: [wlr, wayland, xkb, math, threads],
+        link_with: [compositor_core, policy, toml], c_args: ['-DWLR_USE_UNSTABLE'])
+    test('xwayland-lifecycle', x_lifecycle, timeout: 30)
     client_header = custom_target(
         'xdg-shell-client-header',
         input: xdg_xml,
@@ -148,6 +152,7 @@ if get_option('compositor')
         )
     endforeach
     python = find_program('python3')
+    test('test-infrastructure', python, args: [files('tests/infrastructure.py')], timeout: 20)
     test('upgrade-rollback', python, args: [files('tests/upgrade.py')], timeout: 20)
     test('runtime-integration', python, args: [files('tests/runtime.py'), compositor, client, locker], timeout: 60)
     test('session-integration', python, args: [files('tests/session.py'), compositor], timeout: 30)

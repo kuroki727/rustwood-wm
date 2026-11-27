@@ -13,10 +13,18 @@ static xcb_atom_t atom(xcb_connection_t *c, const char *name) {
     free(reply);
     return result;
 }
-int main(void) {
+int main(int argc, char **argv) {
     alarm(15);
     xcb_connection_t *c = xcb_connect(NULL, NULL);
     assert(c && !xcb_connection_has_error(c));
+    if (argc == 2 && !strcmp(argv[1], "--connect-only")) {
+        xcb_get_input_focus_reply_t *reply =
+            xcb_get_input_focus_reply(c, xcb_get_input_focus(c), NULL);
+        assert(reply);
+        free(reply);
+        xcb_disconnect(c);
+        return 0;
+    }
     xcb_screen_t *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
     assert(screen);
     xcb_window_t window = xcb_generate_id(c);
@@ -33,6 +41,8 @@ int main(void) {
                         sizeof(class) - 1, class);
     xcb_atom_t protocols = atom(c, "WM_PROTOCOLS"), close = atom(c, "WM_DELETE_WINDOW");
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, window, protocols, XCB_ATOM_ATOM, 32, 1, &close);
+    printf("%u\n", window);
+    fflush(stdout);
     xcb_map_window(c, window);
     xcb_flush(c);
     bool done = false;

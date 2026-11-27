@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from support import child_diagnostics
 binary,client,locker=(str(Path(p).resolve()) for p in sys.argv[1:4])
 nested='--nested' in sys.argv[4:]
 root=Path(__file__).resolve().parent.parent
@@ -40,6 +41,12 @@ with tempfile.TemporaryDirectory(prefix='rustwood-runtime-') as tmp:
         env.update(WLR_RENDERER='pixman',WLR_HEADLESS_OUTPUTS='2')
     env.pop('DISPLAY',None)
     children=[]
+    completed={}
+    def collect(child, text=None):
+        output=child.communicate(text,timeout=5)
+        completed[child.pid]=output
+        assert child.returncode==0,(child.args,child.returncode,output)
+        return output
     with (d/'compositor.log').open('w+') as log:
         p=subprocess.Popen([binary,'--config',str(config)],env=env,stdout=log,stderr=log)
         children.append(p)
@@ -89,21 +96,45 @@ with tempfile.TemporaryDirectory(prefix='rustwood-runtime-') as tmp:
             command('minimize');assert status()['visible']==0
             command('cycle_focus');assert status()['visible']==1
             command('snap_left');command('snap_right');command('snap_up');command('snap_down')
-            command('close_window');app.communicate(timeout=5);assert app.returncode==0
+            command('close_window');collect(app)
             until(lambda s:s['windows']==0)
             xdisplay=status()['xwayland_display']
             assert xdisplay,'lazy XWayland unavailable'
-            xapp=subprocess.Popen([str(Path(client).parent/'x11-client')],
-                env=dict(app_env,DISPLAY=xdisplay),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-            children.append(xapp)
-            until(lambda s:s['xvisible']==1)
-            command('send_to_2');assert status()['xvisible']==0
-            command('workspace_2');until(lambda s:s['xvisible']==1)
-            command('maximize');command('fullscreen');command('fullscreen');command('maximize')
-            command('minimize');assert status()['xvisible']==0
-            command('cycle_focus');until(lambda s:s['xvisible']==1)
-            command('close_window');xapp.communicate(timeout=5);assert xapp.returncode==0
-            until(lambda s:s['xwindows']==0)
+            xprogram=str(Path(client).parent/'x11-client')
+            xenv=dict(app_env,DISPLAY=xdisplay)
+            # Start the lazy server without creating an application window.
+            bootstrap=subprocess.Popen([xprogram,'--connect-only'],env=xenv,
+                stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            children.append(bootstrap);collect(bootstrap)
+            baseline=json.loads(command('xinspect'))
+            # Let asynchronous XWM bootstrap events settle, while retaining all objects.
+            stable=0;deadline=time.monotonic()+5
+            while stable<5:
+                time.sleep(.02)
+                snapshot=json.loads(command('xinspect'))
+                stable=stable+1 if snapshot==baseline else 0
+                baseline=snapshot
+                assert time.monotonic()<deadline,('XWM bootstrap did not settle',baseline)
+            assert status()['xvisible']==0,baseline
+            print('XWayland initial objects:',json.dumps(baseline),flush=True)
+            for iteration in range(3):
+                xapp=subprocess.Popen([xprogram],env=xenv,
+                    stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                children.append(xapp)
+                until(lambda s:s['xvisible']==1)
+                command('send_to_2');assert status()['xvisible']==0
+                command('workspace_2');until(lambda s:s['xvisible']==1)
+                command('maximize');command('fullscreen');command('fullscreen');command('maximize')
+                command('minimize');assert status()['xvisible']==0
+                command('cycle_focus');until(lambda s:s['xvisible']==1)
+                command('close_window');out,_=collect(xapp)
+                window=int(out.splitlines()[0])
+                until(lambda s:s['xvisible']==0 and s['xwindows']==len(baseline))
+                snapshot=json.loads(command('xinspect'))
+                assert all(v['id']!=window for v in snapshot),(window,snapshot)
+                assert snapshot==baseline,('X11 objects leaked or changed',baseline,snapshot)
+                print(f'X11 lifecycle {iteration+1}: destroyed window {window}; objects restored to baseline',flush=True)
+                command('workspace_9')
             for crash in (False,True):
                 lock=subprocess.Popen([locker,*(['--crash'] if crash else [])],env=app_env,
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
@@ -112,14 +143,14 @@ with tempfile.TemporaryDirectory(prefix='rustwood-runtime-') as tmp:
                 assert lock.stdout.readline().strip()=='locked'
                 assert status()['locked']
                 ctl.send(b'workspace_1');assert ctl.recv(4096).startswith(b'error: session locked')
-                lock.communicate('x',timeout=5);assert lock.returncode==0
+                collect(lock,'x')
                 until(lambda s:s['locked']==crash)
             # Crash leaves black/input lock; a replacement locker may recover it.
             recovery=subprocess.Popen([locker],env=app_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             children.append(recovery)
             assert select.select([recovery.stdout],[],[],5)[0]
             assert recovery.stdout.readline().strip()=='locked'
-            recovery.communicate('x',timeout=5);assert recovery.returncode==0
+            collect(recovery,'x')
             until(lambda s:not s['locked'])
             time.sleep(.2);before=status()
             ticks=lambda:sum(int(v) for v in Path(f'/proc/{p.pid}/stat').read_text().rsplit(')',1)[1].split()[11:13])
@@ -138,8 +169,8 @@ with tempfile.TemporaryDirectory(prefix='rustwood-runtime-') as tmp:
         except BaseException:
             log.seek(0);print(log.read(),file=sys.stderr)
             for child in children[1:]:
-                if child.poll() is not None and child.stderr:
-                    print(child.stderr.read(),file=sys.stderr)
+                diagnostic=child_diagnostics(child,completed)
+                if diagnostic: print(diagnostic,file=sys.stderr)
             raise
         finally:
             for child in reversed(children):

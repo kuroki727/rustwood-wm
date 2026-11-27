@@ -1,5 +1,6 @@
 #include "server.h"
 #include <fnmatch.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wlr/types/wlr_pointer.h>
@@ -52,6 +53,31 @@ unsigned xwayland_visible_count(struct server *s) {
                                               v->workspace == s->workspace && v->output &&
                                               v->output->wlr->enabled) count++;
     return count;
+}
+void xwayland_inspect(struct server *s, char *text, size_t size) {
+    size_t used = 0;
+    struct xview *v;
+    if (size < 3)
+        return;
+    text[used++] = '[';
+    bool first = true;
+    wl_list_for_each(v, &s->xviews, link) {
+        char entry[160];
+        int n =
+            snprintf(entry, sizeof(entry),
+                     "%s{\"id\":%u,\"mapped\":%s,\"associated\":%s,\"override_redirect\":%s}",
+                     first ? "" : ",", v->x->window_id, v->mapped ? "true" : "false",
+                     v->x->surface ? "true" : "false", v->x->override_redirect ? "true" : "false");
+        if (n < 0 || (size_t)n >= sizeof(entry) || used + (size_t)n + 2 >= size) {
+            snprintf(text, size, "error: XWayland snapshot exceeds reply capacity");
+            return;
+        }
+        memcpy(text + used, entry, n);
+        used += n;
+        first = false;
+    }
+    text[used++] = ']';
+    text[used] = 0;
 }
 bool xwayland_cycle(struct server *s) {
     struct xview *v;
@@ -179,7 +205,7 @@ void xwayland_reflow(struct server *s) {
         }
         if (v->workspace >= (unsigned)s->config.workspace_count)
             v->workspace = s->config.workspace_count - 1;
-        if (v->fullscreen || v->maximized)
+        if (v->mapped && (v->fullscreen || v->maximized))
             arrange(v);
         else
             refresh(v);
@@ -403,7 +429,8 @@ static void unmap(struct wl_listener *l, void *data) {
         v->server->grab_mode = ACT_NONE;
     }
     if (v->server->xfocused == v) {
-        xwayland_unfocus(v->server);
+        /* The X11 window may already be destroyed. Do not send it properties. */
+        v->server->xfocused = NULL;
         wlr_seat_keyboard_clear_focus(v->server->seat);
         if (!v->server->shutting_down)
             view_cycle(v->server);
@@ -435,7 +462,7 @@ static void destroy(struct wl_listener *l, void *data) {
     struct xview *v = wl_container_of(l, v, destroy);
     dissociate(&v->dissociate, NULL);
     if (v->server->xfocused == v)
-        xwayland_unfocus(v->server);
+        v->server->xfocused = NULL;
     if (v->server->xgrabbed == v)
         v->server->xgrabbed = NULL;
     rw_unlisten(&v->associate);

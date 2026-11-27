@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from support import wayland_sockets
 
 binary = Path(sys.argv[1]).resolve()
 client = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
@@ -67,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix="rustwood-smoke-") as tmp:
                                         env=env, stdout=log, stderr=log)
                 try:
                     deadline = time.monotonic() + 10
-                    while not any(stat.S_ISSOCK(p.stat().st_mode) for p in runtime.glob(f"rustwood-{proc.pid}-*")):
+                    while not wayland_sockets(runtime, proc.pid):
                         if proc.poll() is not None:
                             raise AssertionError(f"startup failed: {logpath.read_text()}")
                         if time.monotonic() >= deadline:
@@ -76,11 +77,10 @@ with tempfile.TemporaryDirectory(prefix="rustwood-smoke-") as tmp:
                     # Socket is created before backend_start: roundtrips below
                     # wait until the compositor is actually serving requests.
                     if client:
-                        socket = next(p for p in runtime.glob(f"rustwood-{proc.pid}-*")
-                                      if not p.name.endswith(".lock"))
+                        display_socket = wayland_sockets(runtime, proc.pid)[0]
                         try:
                             result = subprocess.run([str(client), "--no-input"],
-                                                    env=dict(env, WAYLAND_DISPLAY=socket.name),
+                                                    env=dict(env, WAYLAND_DISPLAY=display_socket.name),
                                                     capture_output=True, timeout=15)
                         except subprocess.TimeoutExpired as error:
                             stderr = (error.stderr or b"").decode(errors="replace")
