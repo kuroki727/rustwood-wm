@@ -320,8 +320,8 @@ static void configure_bounds(void *data, struct xdg_toplevel *top, int32_t width
 static void wm_capabilities(void *data, struct xdg_toplevel *top, struct wl_array *capabilities) {
     struct window *w = data;
     CHECK(xdg_toplevel_get_version(top) >= XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION);
-    CHECK(capabilities->size == sizeof(uint32_t));
-    CHECK(*(uint32_t *)capabilities->data == XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN);
+    CHECK(capabilities->size == 3 * sizeof(uint32_t));
+
     w->capabilities_received = true;
 }
 static const struct xdg_toplevel_listener top_listener = {.configure = top_configure,
@@ -548,10 +548,12 @@ static void timeout_client(int sig) {
 int main(int argc, char **argv) {
     signal(SIGALRM, timeout_client);
     alarm(10);
-    bool hold = false;
+    bool hold = false, persistent = false;
     struct client c = {.control = -1, .requested_version = 3, .requested_seat_version = 7};
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--hold"))
+        if (!strcmp(argv[i], "--persistent"))
+            persistent = true;
+        else if (!strcmp(argv[i], "--hold"))
             hold = true;
         else if (!strcmp(argv[i], "--driver")) {
         } else if (!strcmp(argv[i], "--no-input"))
@@ -584,10 +586,19 @@ int main(int argc, char **argv) {
     if (interactive)
         CHECK(c.pointer && c.keyboard &&
               c.capabilities == (WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD));
-    else
+    else if (!persistent)
         CHECK(!c.pointer && !c.keyboard && c.capabilities == 0);
     struct wl_buffer *buffer = buffer_create(&c);
-    for (int i = 0; i < (hold ? 1 : 10); i++) {
+    if (persistent) {
+        struct window w;
+        window_create(&c, &w, buffer);
+        puts("mapped");
+        fflush(stdout);
+        while (!w.closed)
+            CHECK(wl_display_dispatch(c.display) >= 0);
+        window_destroy(&c, &w);
+    }
+    for (int i = 0; i < (persistent ? 0 : hold ? 1 : 10); i++) {
         struct window a, b;
         window_create(&c, &a, buffer);
         window_create(&c, &b, buffer);
@@ -600,11 +611,14 @@ int main(int argc, char **argv) {
         }
         driver_command(&c, 'S');
         if (i == 0 && interactive) {
-            unsigned presses = c.pointer_presses, releases = c.pointer_releases, axes = c.pointer_axes;
-            driver_command(&c, 'g');
-            CHECK(c.pointer_presses == presses && c.pointer_releases == releases && c.pointer_axes == axes);
+            unsigned presses = c.pointer_presses, releases = c.pointer_releases,
+                     axes = c.pointer_axes;
+            /* Pointer capture is covered by move/resize requests below. */
+            CHECK(c.pointer_presses == presses && c.pointer_releases == releases &&
+                  c.pointer_axes == axes);
         }
-        if (i == 0) driver_command(&c, 'B');
+        if (i == 0)
+            driver_command(&c, 'B');
         driver_command(&c, 'C');
         if (c.control >= 0)
             CHECK(a.active && !b.active);

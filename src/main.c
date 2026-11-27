@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
                  "[--check-config] [--debug]");
             return 0;
         case 'v':
-            puts("rustwood-wm 0.0.1 camera-motion-1");
+            puts("rustwood-wm 0.1.0 floating-first");
             return 0;
         case 'c':
             path = optarg;
@@ -65,18 +65,12 @@ int main(int argc, char **argv) {
     ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
     if (length >= 0) {
         executable[length] = 0;
-        log_msg(LOG_INFO, "binary=%s version=0.0.1 camera-motion-1", executable);
+        log_msg(LOG_INFO, "binary=%s version=0.1.0 floating-first", executable);
     }
-    log_msg(LOG_INFO, "config=%s source=%s bindings=%zu diagnostics=%d",
-            path, optional && access(path, F_OK) != 0 ? "built-in defaults" : "TOML",
-            s.config.binding_count, s.config.diagnostics);
-    bool pan = false, zoom = false;
-    for (size_t i = 0; i < s.config.binding_count; i++) {
-        pan |= s.config.bindings[i].action == ACT_PAN;
-        zoom |= s.config.bindings[i].action == ACT_ZOOM_IN;
-    }
-    if (!pan || !zoom)
-        log_msg(LOG_WARN, "camera bindings missing: TOML [keybindings] replaces all defaults");
+    log_msg(LOG_INFO, "config=%s source=%s bindings=%zu", path,
+            optional && access(path, F_OK) != 0 ? "built-in defaults" : "TOML",
+            s.config.binding_count);
+    snprintf(s.config_path, sizeof(s.config_path), "%s", path);
     if (check) {
         puts("Configuration OK");
         return 0;

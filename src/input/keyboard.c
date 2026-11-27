@@ -35,41 +35,54 @@ static void modifiers(struct wl_listener *listener, void *data) {
     wlr_seat_keyboard_notify_modifiers(kb->server->seat, &kb->wlr->modifiers);
 }
 void action_run(struct server *s, enum action action) {
+    if (s->locked)
+        return;
+    if (action >= ACT_WORKSPACE1 && action <= ACT_WORKSPACE9) {
+        workspace_switch(s, action - ACT_WORKSPACE1);
+        return;
+    }
+    if (action >= ACT_SEND1 && action <= ACT_SEND9) {
+        if (s->focused)
+            workspace_send(s->focused, action - ACT_SEND1);
+        else
+            xwayland_action(s, action);
+        return;
+    }
+    if (!s->focused && xwayland_focus(s) && action != ACT_EXIT && action != ACT_RELOAD &&
+        action != ACT_TERMINAL && action != ACT_LAUNCHER) {
+        xwayland_action(s, action);
+        return;
+    }
     switch (action) {
     case ACT_TERMINAL:
-    case ACT_LAUNCHER: {
-        const char *program = action == ACT_TERMINAL ? s->config.terminal : s->config.launcher;
-        pid_t pid = fork();
-        if (pid < 0) {
-            log_msg(LOG_ERROR, "fork failed");
-            return;
-        }
-        if (pid == 0) {
-            setsid();
-            sigset_t empty;
-            sigemptyset(&empty);
-            sigprocmask(SIG_SETMASK, &empty, NULL);
-            signal(SIGINT, SIG_DFL);
-            signal(SIGTERM, SIG_DFL);
-            signal(SIGCHLD, SIG_DFL);
-            setenv("WAYLAND_DISPLAY", s->socket, 1);
-            unsetenv("DISPLAY");
-            unsetenv("WAYLAND_SOCKET");
-            setenv("XDG_CURRENT_DESKTOP", "Rustwood", 1);
-            setenv("XDG_SESSION_TYPE", "wayland", 1);
-            setenv("XDG_SESSION_DESKTOP", "Rustwood", 1);
-            setenv("DESKTOP_SESSION", "rustwood", 1);
-            /* Terminal is an executable, not shell code; no inherited compositor IPC.
-             */
-            unsetenv("NIRI_SOCKET");
-            unsetenv("SWAYSOCK");
-            unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
-            execlp(program, program, (char *)NULL);
-            perror(program);
-            _exit(127);
-        }
+    case ACT_LAUNCHER:
+        spawn_program(s, action == ACT_TERMINAL ? s->config.terminal : s->config.launcher, false);
         break;
-    }
+    case ACT_RELOAD:
+        runtime_reload(s);
+        break;
+    case ACT_MAXIMIZE:
+        if (s->focused)
+            view_set_maximized(s->focused, !s->focused->maximized);
+        break;
+    case ACT_MINIMIZE:
+        if (s->focused)
+            view_set_minimized(s->focused, true);
+        break;
+    case ACT_RESTORE:
+        if (s->focused) {
+            view_set_fullscreen(s->focused, false);
+            view_set_maximized(s->focused, false);
+        } else
+            view_cycle(s);
+        break;
+    case ACT_LEFT:
+    case ACT_RIGHT:
+    case ACT_UP:
+    case ACT_DOWN:
+        if (s->focused)
+            view_snap(s->focused, action);
+        break;
     case ACT_FULLSCREEN:
         if (s->focused)
             view_set_fullscreen(s->focused, !s->focused->is_fullscreen);
@@ -85,7 +98,7 @@ void action_run(struct server *s, enum action action) {
         wl_display_terminate(s->display);
         break;
     default:
-        camera_action(s, action);
+
         break;
     }
 }
@@ -93,6 +106,7 @@ static void key(struct wl_listener *listener, void *data) {
     struct keyboard *kb = wl_container_of(listener, kb, key);
     struct server *s = kb->server;
     struct wlr_keyboard_key_event *e = data;
+    input_activity(s);
     bool handled = false;
     if (e->keycode < KEY_CNT && kb->consumed[e->keycode]) {
         handled = true;
@@ -117,16 +131,14 @@ static void key(struct wl_listener *listener, void *data) {
                 }
             }
         }
-        for (size_t i = 0; i < s->config.binding_count && !handled; i++) {
+        for (size_t i = 0; !s->locked && i < s->config.binding_count && !handled; i++) {
             struct binding *b = &s->config.bindings[i];
-            if (b->button || b->scroll || b->modifiers != mods)
+            if (b->button || b->modifiers != mods)
                 continue;
             for (int j = 0; j < n; j++)
                 if (xkb_keysym_to_lower(syms[j]) == xkb_keysym_to_lower(b->sym)) {
                     if (e->keycode < KEY_CNT)
                         kb->consumed[e->keycode] = true;
-                    if (s->config.diagnostics)
-                        log_msg(LOG_INFO, "input keycode=%u modifiers=%u action=%d", e->keycode, mods, b->action);
                     action_run(s, b->action);
                     handled = true;
                     break;
@@ -169,8 +181,6 @@ static void destroy(struct wl_listener *listener, void *data) {
 void input_new(struct wl_listener *listener, void *data) {
     struct server *s = wl_container_of(listener, s, new_input);
     struct wlr_input_device *device = data;
-    if (s->config.diagnostics)
-        log_msg(LOG_INFO, "input attached type=%u name=%s", device->type, device->name);
     if (device->type == WLR_INPUT_DEVICE_POINTER)
         pointer_add(s, device);
     else if (device->type == WLR_INPUT_DEVICE_KEYBOARD) {
@@ -200,7 +210,11 @@ void input_new(struct wl_listener *listener, void *data) {
         rw_listen(&device->events.destroy, &kb->destroy, destroy);
         wl_list_insert(&s->keyboards, &kb->link);
         wlr_seat_set_keyboard(s->seat, kb->wlr);
-        if (s->layer_focus)
+        if (s->locked) {
+            struct wlr_surface *locked = s->seat->keyboard_state.focused_surface;
+            if (locked)
+                keyboard_focus(s, locked);
+        } else if (s->layer_focus)
             keyboard_focus(s, s->layer_focus);
         else if (s->focused)
             keyboard_focus(s, s->focused->xdg->base->surface);

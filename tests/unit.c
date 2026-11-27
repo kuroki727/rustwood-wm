@@ -1,4 +1,3 @@
-#include "canvas.h"
 #include "config.h"
 #include "policy.h"
 #include <limits.h>
@@ -29,84 +28,13 @@ static bool load_text(struct config *c, const char *text) {
     unlink(name);
     return ok;
 }
-static void canvas_tests(void) {
-    const double zooms[] = {0.01, 0.1, 0.5, 1, 2, 4, 16};
-    for (size_t i = 0; i < sizeof(zooms) / sizeof(*zooms); i++) {
-        struct camera c = {-1000000000.25, -9876.5, zooms[i]};
-        struct point w = {-1000000400.75, -12000.25};
-        struct point p = canvas_to_screen(c, w), back = canvas_to_world(c, p);
-        CHECK(fabs(back.x - w.x) < 1e-6 && fabs(back.y - w.y) < 1e-6);
-        /* Negative-origin output, logical units shared by scales 1, 1.5 and 2. */
-        struct point anchor = {-1450.5, 123.25};
-        struct point fixed = canvas_to_world(c, anchor);
-        struct camera z = canvas_zoom_at(c, anchor, 2.5);
-        struct point after = canvas_to_screen(z, fixed);
-        CHECK(fabs(after.x - anchor.x) < 1e-6 && fabs(after.y - anchor.y) < 1e-6);
-        z = canvas_interpolate(c, z, 0.45);
-        after = canvas_to_screen(z, fixed);
-        CHECK(fabs(after.x - anchor.x) < 1e-6 && fabs(after.y - anchor.y) < 1e-6);
-        CHECK(canvas_contains((struct canvas_box){w.x, w.y, 320, 240}, back));
-        CHECK(!canvas_contains((struct canvas_box){w.x, w.y, 320, 240},
-                               (struct point){w.x + 320, w.y}));
-    }
-    struct canvas_box bounds = {-20000, -10000, 50000, 20000};
-    struct canvas_box output = {-1920, 200, 1920, 1080};
-    struct camera fit = canvas_fit(bounds, output, 40, 1e-12, 1);
-    struct point a = canvas_to_screen(fit, (struct point){bounds.x, bounds.y});
-    struct point b =
-        canvas_to_screen(fit, (struct point){bounds.x + bounds.width, bounds.y + bounds.height});
-    CHECK(a.x >= output.x + 39.99 && a.y >= output.y + 39.99);
-    CHECK(b.x <= output.x + output.width - 39.99 && b.y <= output.y + output.height - 39.99);
-    CHECK(canvas_interpolate((struct camera){0, 0, 1}, fit, 1).zoom == fit.zoom);
-    struct config c;
-    CHECK(load_text(&c, "[camera]\nanimations = false\nmin_zoom = 0.25\nmax_zoom = 3\n"));
-    CHECK(!c.animations && c.min_zoom == 0.25 && c.max_zoom == 3);
-    CHECK(!load_text(&c, "[camera]\nmin_zoom = 0"));
-    CHECK(!load_text(&c, "[camera]\nmax_zoom = nan"));
-    CHECK(!load_text(&c, "[camera]\nzoom_step = 1"));
-    CHECK(!load_text(&c, "[camera]\nanimations = 1"));
-    CHECK(!load_text(&c, "camera = 2"));
-    CHECK(!load_text(&c, "[camera]\nunknown = 1"));
-    CHECK(load_text(&c, "[camera]\ndiagnostics = true"));
-    CHECK(c.diagnostics);
-    CHECK(!load_text(&c, "[camera]\ndiagnostics = 1"));
-    CHECK(load_text(&c, "[animations]\nenabled = false\nreduced_motion = true"));
-    CHECK(!c.animations && c.reduced_motion);
-    CHECK(load_text(&c, "[camera]\nzoom_step = 1.2\nanimation_ms = 90"));
-    CHECK(fabs(c.zoom_sensitivity - log(1.2)) < 1e-12);
-    CHECK(c.pan_response_ms == 90 && c.zoom_response_ms == 90);
-    CHECK(load_text(&c, "[camera]\nanimation_ms = 90\npan_response_ms = 35"));
-    CHECK(c.pan_response_ms == 35 && c.zoom_response_ms == 90);
-    CHECK(load_text(&c, "[camera]\nanimation_ms = 10000"));
-    CHECK(c.pan_response_ms == 10000 && c.zoom_response_ms == 10000);
-    const char *bad[] = {"[camera]\npan_sensitivity = 0",
-                         "[camera]\npan_response_ms = -1",
-                         "[camera]\nzoom_sensitivity = inf",
-                         "[camera]\nzoom_response_ms = nan",
-                         "[camera]\ndefault_zoom = 9",
-                         "[camera]\ninertia_friction = 0",
-                         "[camera]\ninertia = 1",
-                         "[camera]\nzoom_to_cursor = 2",
-                         "[animations]\nenabled = 1",
-                         "animations = false",
-                         "[animations]\nreduced_motion = 'true'"};
-    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
-        struct config before = c;
-        CHECK(!load_text(&c, bad[i]));
-        CHECK(!memcmp(&c, &before, sizeof(c)));
-    }
-    struct binding bind;
-    CHECK(binding_parse("Alt+Button2", "pan_camera", &bind) && bind.button != 0);
-    CHECK(binding_parse("Ctrl+ScrollDown", "zoom_out", &bind) && bind.scroll == 1);
-    CHECK(!binding_parse("Super+Button2", "zoom_in", &bind));
-}
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    canvas_tests();
+
     struct config c;
     char error[512];
     CHECK(config_load(&c, argv[1], false, error, sizeof(error)));
-    CHECK(c.binding_count == 17);
+    CHECK(c.binding_count == 33);
     CHECK(!strcmp(c.layout, "us,ru"));
     CHECK(!strcmp(c.launcher, "fuzzel"));
     struct config before = c;
@@ -145,6 +73,26 @@ int main(int argc, char **argv) {
     CHECK(!binding_parse("+Super+Q", "exit", &b));
     for (int i = 0; i < 100; i++)
         CHECK(load_text(&c, "[general]\nfocus_follows_mouse = true"));
+    CHECK(c.workspace_count == 9 && !c.animations);
+    CHECK(load_text(&c, "[workspaces]\ncount=4\n[[rules]]\napp_id='firefox'\nworkspace=3\nx=10\ny="
+                        "20\n[[monitors]]\nname='eDP-1'\nscale=1.25\nx=-1920"));
+    CHECK(c.workspace_count == 4 && c.rules[0].workspace == 3 && c.rules[0].position);
+    CHECK(c.monitors[0].scale == 1.25 && c.monitors[0].x == -1920);
+    const char *bad[] = {"[workspaces]\ncount=0",
+                         "[workspaces]\ncount=10",
+                         "[animations]\nenabled=true",
+                         "[appearance]\nborder_width=-1",
+                         "[[rules]]\nworkspace=10",
+                         "[[monitors]]\nname='eDP-1'\nscale=nan",
+                         "[[monitors]]\nname='eDP-1'\nwidth=1920",
+                         "[keybindings]\n'Super+1'='send_to_10'"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        struct config saved = c;
+        CHECK(!load_text(&c, bad[i]));
+        CHECK(!memcmp(&saved, &c, sizeof(c)));
+    }
+    CHECK(binding_parse("Super+Shift+9", "send_to_9", &b) && b.action == ACT_SEND9);
+    CHECK(binding_parse("Super+9", "workspace_9", &b) && b.action == ACT_WORKSPACE9);
     struct geometry g = placement_center((struct geometry){100, 50, 1000, 700}, 400, 300);
     CHECK(g.x == 400 && g.y == 250);
     g = placement_center((struct geometry){-1000, 0, 1000, 700}, 1200, 800);

@@ -1,8 +1,6 @@
 #ifndef RW_SERVER_H
 #define RW_SERVER_H
-#include "canvas.h"
 #include "config.h"
-#include "motion.h"
 #include "policy.h"
 #include <linux/input-event-codes.h>
 #include <wayland-server-core.h>
@@ -17,15 +15,26 @@
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_shell.h>
 struct server;
+struct child_process {
+    struct wl_list link;
+    pid_t pid;
+};
 struct view {
     struct server *server;
     struct focus_node focus;
     struct wlr_xdg_toplevel *xdg;
-    struct wlr_scene_tree *tree, *projection;
-    struct point world;
+    struct wlr_scene_tree *tree;
+    struct output *output;
+    unsigned workspace;
+    int x, y;
+    struct geometry restore, fullscreen_restore;
+    bool maximized, minimized, snapped;
+    struct wlr_foreign_toplevel_handle_v1 *foreign;
+    struct wl_listener minimize, title, app_id;
+    struct wl_listener foreign_activate, foreign_close, foreign_minimize, foreign_maximize,
+        foreign_fullscreen;
     bool is_fullscreen;
     struct wlr_box fullscreen_box;
-    int restore_width, restore_height;
     struct wlr_scene_rect *border[4];
     struct wl_listener map, unmap, commit, destroy, move, resize, maximize, fullscreen;
 };
@@ -34,16 +43,11 @@ struct output {
     struct wl_list link;
     struct wlr_output *wlr;
     struct wlr_scene_rect *background;
-    struct wlr_scene_buffer *grid, *hud;
-    struct camera diag_camera;
-    struct point diag_velocity;
-    struct wlr_box diag_box;
-    char diag_label[192], diag_metrics[192];
-    bool diag_active;
-    unsigned grid_generation;
-    double frame_updated, frame_ms;
-    struct wl_event_source *motion_frame_timer;
-    struct wl_listener frame, request_state, destroy;
+    struct wlr_box usable;
+    uint64_t frames, buffer_commits;
+    bool lock_presented;
+    uint32_t lock_commit_seq;
+    struct wl_listener frame, request_state, destroy, present, commit;
 };
 struct keyboard {
     struct server *server;
@@ -65,17 +69,28 @@ struct server {
     struct wl_listener session_active, session_destroy;
     struct wlr_renderer *renderer;
     struct wlr_allocator *allocator;
-    struct wlr_scene *scene, *world_scene;
-    struct camera camera, camera_target, camera_saved;
-    struct camera_motion camera_motion;
-    bool overview, camera_animating;
-    double camera_updated, camera_input_time;
-    struct point camera_velocity, camera_pan_delta;
-    uint32_t camera_pan_time;
-    int camera_zoom_direction;
-    struct wl_list projections;
-    struct wlr_scene_tree *diagnostic_grid, *diagnostic_hud;
-    struct wlr_scene_tree *backgrounds, *windows, *projected_windows, *layers[4];
+    struct wlr_scene *scene;
+    struct wlr_scene_tree *backgrounds, *windows, *fullscreen_windows, *layers[4];
+    unsigned workspace;
+    struct wlr_idle_notifier_v1 *idle;
+    struct wlr_idle_inhibit_manager_v1 *idle_inhibit;
+    struct wl_listener new_inhibitor;
+    struct wlr_foreign_toplevel_manager_v1 *foreign_manager;
+    struct wlr_output_manager_v1 *output_manager;
+    struct wl_listener output_apply, output_test;
+    struct wlr_session_lock_v1 *lock;
+    bool locked, lock_acknowledged;
+    struct wl_listener cursor_shape, primary_selection;
+    struct wlr_scene_tree *lock_tree;
+    struct wlr_scene_rect *lock_background;
+    struct wl_listener new_lock, lock_surface, lock_unlock, lock_destroy;
+    struct wl_list lock_surfaces;
+    struct wlr_xwayland *xwayland;
+    struct wl_listener new_xsurface;
+    struct wl_list xviews;
+    struct xview *xfocused, *xgrabbed;
+    struct runtime *runtime;
+    char config_path[4096];
     struct wl_list layer_views;
     struct wlr_surface *layer_focus;
     struct wl_listener new_layer;
@@ -85,12 +100,12 @@ struct server {
     struct wlr_xcursor_manager *cursor_mgr;
     struct wlr_seat *seat;
     struct wlr_xdg_shell *shell;
-    struct wl_list outputs, views, keyboards, pointers;
+    struct wl_list outputs, views, keyboards, pointers, children;
     struct view *focused, *grabbed;
     enum action grab_mode;
     uint32_t grab_button, resize_edges;
     double grab_x, grab_y;
-    struct point grab_world;
+    int grab_view_x, grab_view_y;
     struct geometry grab_geometry;
     bool shutting_down, failed;
     bool pointer_consumed[KEY_CNT];
@@ -124,19 +139,41 @@ void view_begin_interactive(struct view *v, enum action mode, uint32_t edges, ui
 struct view *view_at(struct server *s, double x, double y, struct wlr_surface **surface, double *sx,
                      double *sy);
 void pointer_update(struct server *s, uint32_t time);
-void diagnostics_refresh(struct server *s);
-void camera_refresh(struct server *s);
-void camera_frame(struct server *s);
-void camera_pan(struct server *s, double dx, double dy, uint32_t time);
-void camera_pan_end(struct server *s);
-void camera_zoom(struct server *s, double steps);
-void camera_reflow(struct server *s);
-void camera_set(struct server *s, struct camera camera, bool animate);
-void camera_action(struct server *s, enum action action);
-void camera_select(struct server *s, struct view *v);
-bool camera_init(struct server *s);
-void view_fullscreen_reflow(struct server *s);
+bool view_visible(struct view *v);
+void view_refresh(struct view *v);
+void view_redecorate(struct server *s);
+bool xwayland_cycle(struct server *s);
+unsigned xwayland_visible_count(struct server *s);
+void xwayland_pointer_focus(struct server *s, struct wlr_surface *surface);
+void views_reflow(struct server *s);
+void view_set_position(struct view *v, int x, int y);
 void view_set_fullscreen(struct view *v, bool enabled);
-void view_set_world(struct view *v, double x, double y);
+void view_set_maximized(struct view *v, bool enabled);
+void view_set_minimized(struct view *v, bool enabled);
+void view_snap(struct view *v, enum action action);
+void workspace_switch(struct server *s, unsigned workspace);
+void workspace_send(struct view *v, unsigned workspace);
+struct output *output_at(struct server *s, double x, double y);
+void output_publish(struct server *s);
+bool outputs_commit(struct server *s, const struct wlr_backend_output_state *states, size_t count);
+bool output_configure(struct server *s, const struct config *config, bool test);
+bool protocols_init(struct server *s);
+void idle_refresh(struct server *s);
+void input_activity(struct server *s);
+void protocols_finish(struct server *s);
+void lock_check_presented(struct server *s);
+void lock_reflow(struct server *s);
+bool runtime_init(struct server *s);
+void runtime_finish(struct server *s);
+void runtime_reload(struct server *s);
+void spawn_program(struct server *s, const char *program, bool shell);
+void xwayland_unfocus(struct server *s);
+void xwayland_reflow(struct server *s);
+bool xwayland_pointer(struct server *s, uint32_t time);
+bool xwayland_button(struct server *s, struct wlr_surface *surface, uint32_t button, bool pressed,
+                     uint32_t mods);
+void xwayland_new(struct wl_listener *listener, void *data);
+void xwayland_action(struct server *s, enum action action);
+struct wlr_surface *xwayland_focus(struct server *s);
 void action_run(struct server *s, enum action action);
 #endif

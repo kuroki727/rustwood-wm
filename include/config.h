@@ -4,6 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <xkbcommon/xkbcommon.h>
+#define RW_WORKSPACES 9
+#define RW_BINDINGS 64
+#define RW_RULES 32
+#define RW_MONITORS 16
+#define RW_AUTOSTART 16
 enum action {
     ACT_NONE,
     ACT_TERMINAL,
@@ -13,37 +18,52 @@ enum action {
     ACT_MOVE,
     ACT_RESIZE,
     ACT_LAUNCHER,
-    ACT_PAN,
-    ACT_ZOOM_IN,
-    ACT_ZOOM_OUT,
-    ACT_OVERVIEW,
+    ACT_FULLSCREEN,
+    ACT_MAXIMIZE,
+    ACT_MINIMIZE,
+    ACT_RESTORE,
     ACT_LEFT,
     ACT_RIGHT,
     ACT_UP,
     ACT_DOWN,
-    ACT_HOME,
-    ACT_ZOOM_RESET,
-    ACT_FULLSCREEN
+    ACT_RELOAD,
+    ACT_WORKSPACE1,
+    ACT_WORKSPACE9 = ACT_WORKSPACE1 + 8,
+    ACT_SEND1,
+    ACT_SEND9 = ACT_SEND1 + 8
 };
 struct binding {
     uint32_t modifiers, button;
-    int scroll;
     xkb_keysym_t sym;
     enum action action;
 };
+struct window_rule {
+    char app_id[128], title[128], output[128];
+    int workspace, x, y, width, height;
+    bool position, maximized, fullscreen;
+};
+struct monitor_config {
+    char name[128];
+    int x, y, width, height, refresh;
+    double scale;
+    bool enabled;
+};
 struct config {
     char terminal[512], launcher[512], layout[128], options[256];
-    bool focus_follows_mouse;
-    bool animations, diagnostics;
-    bool reduced_motion, pan_smoothing, zoom_smoothing, zoom_to_cursor, inertia;
-    double pan_sensitivity, pan_response_ms, zoom_sensitivity, zoom_response_ms;
-    double default_zoom, inertia_friction;
-    double min_zoom, max_zoom, zoom_step, pan_step, animation_ms, overview_padding;
-    float background[4];
-    struct binding bindings[32];
+    bool focus_follows_mouse, animations;
+    int border_width, snap_distance, workspace_count;
+    float background[4], active_border[4], inactive_border[4];
+    struct binding bindings[RW_BINDINGS];
     size_t binding_count;
+    struct window_rule rules[RW_RULES];
+    size_t rule_count;
+    struct monitor_config monitors[RW_MONITORS];
+    size_t monitor_count;
+    char autostart[RW_AUTOSTART][512];
+    size_t autostart_count;
 };
 void config_defaults(struct config *c);
 bool config_load(struct config *c, const char *path, bool optional, char *error, size_t size);
 bool binding_parse(const char *key, const char *action, struct binding *b);
+bool action_parse(const char *name, enum action *action);
 #endif

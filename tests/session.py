@@ -118,6 +118,16 @@ with tempfile.TemporaryDirectory(prefix="rustwood-session-test-") as temp:
     test_launcher = tmp / "launcher"
     test_launcher.write_text((ROOT / "scripts/rustwood-session").read_text().replace(
         'BINARY = "/usr/local/libexec/rustwood-wm"', f'BINARY = {str(fake)!r}'))
+    # Separate a sandbox capability failure from a launcher failure.
+    import socket
+    probe=socket.socket(socket.AF_UNIX)
+    try:
+        probe.bind(str(tmp / "bus-capability-probe"))
+    except PermissionError:
+        print(f"PASS: launcher guards/environment and {checks} staged operations; SKIP private D-Bus: Unix bind denied")
+        sys.exit(77)
+    finally:
+        probe.close()
     if os.geteuid() != 0:
         proc = subprocess.run([sys.executable, str(test_launcher)], env=env, capture_output=True)
         assert proc.returncode == 23, proc.stderr.decode()

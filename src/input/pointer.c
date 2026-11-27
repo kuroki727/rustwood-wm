@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_pointer.h>
@@ -68,12 +69,8 @@ static bool grab_coordinates(struct server *s, struct wlr_surface *surface, doub
     wl_list_for_each(v, &s->views, focus.link) {
         wlr_scene_node_for_each_buffer(&v->tree->node, find_surface, &p);
         if (p.found) {
-            struct point w = canvas_to_world(s->camera, (struct point){s->cursor->x, s->cursor->y});
-            if (v->is_fullscreen)
-                w = (struct point){s->cursor->x - v->fullscreen_box.x + v->world.x,
-                                   s->cursor->y - v->fullscreen_box.y + v->world.y};
-            *sx = w.x - v->world.x - (p.x - v->tree->node.x);
-            *sy = w.y - v->world.y - (p.y - v->tree->node.y);
+            *sx = s->cursor->x - p.x;
+            *sy = s->cursor->y - p.y;
             return true;
         }
     }
@@ -88,28 +85,55 @@ static bool grab_coordinates(struct server *s, struct wlr_surface *surface, doub
     return false;
 }
 void pointer_update(struct server *s, uint32_t time) {
-    if (s->grab_mode == ACT_PAN) {
-        camera_pan(s, s->cursor->x - s->grab_x, s->cursor->y - s->grab_y, time);
-        s->grab_x = s->cursor->x;
-        s->grab_y = s->cursor->y;
+    if (xwayland_pointer(s, time))
         return;
-    }
     if (s->grabbed) {
         struct view *v = s->grabbed;
-        int dx = pointer_delta((s->cursor->x - s->grab_x) / s->camera.zoom),
-            dy = pointer_delta((s->cursor->y - s->grab_y) / s->camera.zoom);
-        if (s->grab_mode == ACT_MOVE)
-            view_set_world(v, s->grab_world.x + (s->cursor->x - s->grab_x) / s->camera.zoom,
-                           s->grab_world.y + (s->cursor->y - s->grab_y) / s->camera.zoom);
-        else {
+        int dx = pointer_delta(s->cursor->x - s->grab_x),
+            dy = pointer_delta(s->cursor->y - s->grab_y);
+        if (s->grab_mode == ACT_MOVE) {
+            int x = coordinate_add(s->grab_view_x, dx), y = coordinate_add(s->grab_view_y, dy);
+            struct output *o = output_at(s, s->cursor->x, s->cursor->y);
+            if (o && v->output && o != v->output) {
+                struct wlr_box old, box;
+                wlr_output_layout_get_box(s->layout, v->output->wlr, &old);
+                wlr_output_layout_get_box(s->layout, o->wlr, &box);
+                s->grab_view_x = coordinate_add(s->grab_view_x, old.x - box.x);
+                s->grab_view_y = coordinate_add(s->grab_view_y, old.y - box.y);
+                if (v->foreign) {
+                    wlr_foreign_toplevel_handle_v1_output_leave(v->foreign, v->output->wlr);
+                    wlr_foreign_toplevel_handle_v1_output_enter(v->foreign, o->wlr);
+                }
+                v->output = o;
+                x = coordinate_add(s->grab_view_x, dx);
+                y = coordinate_add(s->grab_view_y, dy);
+            }
+            if (v->output) {
+                struct wlr_box box, area = v->output->usable;
+                wlr_output_layout_get_box(s->layout, v->output->wlr, &box);
+                int t = s->config.border_width, snap = s->config.snap_distance;
+                int left = area.x - box.x + t, top = area.y - box.y + t;
+                int right = area.x - box.x + area.width - v->xdg->base->geometry.width - t;
+                int bottom = area.y - box.y + area.height - v->xdg->base->geometry.height - t;
+                if (llabs((long long)x - left) <= snap)
+                    x = left;
+                else if (llabs((long long)x - right) <= snap)
+                    x = right;
+                if (llabs((long long)y - top) <= snap)
+                    y = top;
+                else if (llabs((long long)y - bottom) <= snap)
+                    y = bottom;
+            }
+            view_set_position(v, x, y);
+        } else {
             struct wlr_xdg_toplevel_state *state = &v->xdg->current;
             struct geometry g =
                 resize_geometry(s->grab_geometry, dx, dy, s->resize_edges, state->min_width,
                                 state->min_height, state->max_width, state->max_height);
-            view_set_world(v, s->grab_world.x + g.x, s->grab_world.y + g.y);
+            view_set_position(v, coordinate_add(s->grab_view_x, g.x),
+                              coordinate_add(s->grab_view_y, g.y));
             wlr_xdg_toplevel_set_size(v->xdg, g.width, g.height);
         }
-        camera_refresh(s);
         return;
     }
     double sx, sy;
@@ -125,11 +149,8 @@ void pointer_update(struct server *s, uint32_t time) {
         wlr_seat_pointer_notify_clear_focus(s->seat);
         return;
     }
-    if (s->overview && v) {
-        wlr_seat_pointer_notify_clear_focus(s->seat);
-        wlr_cursor_set_xcursor(s->cursor, s->cursor_mgr, "default");
-        return;
-    }
+    if (!v)
+        xwayland_pointer_focus(s, surface);
     if (v && s->config.focus_follows_mouse)
         view_focus(v);
     wlr_seat_pointer_notify_enter(s->seat, surface, sx, sy);
@@ -138,35 +159,30 @@ void pointer_update(struct server *s, uint32_t time) {
 static void motion(struct wl_listener *listener, void *data) {
     struct server *s = wl_container_of(listener, s, motion);
     struct wlr_pointer_motion_event *e = data;
+    input_activity(s);
     wlr_cursor_move(s->cursor, &e->pointer->base, e->delta_x, e->delta_y);
     pointer_update(s, e->time_msec);
 }
 static void absolute(struct wl_listener *listener, void *data) {
     struct server *s = wl_container_of(listener, s, motion_absolute);
     struct wlr_pointer_motion_absolute_event *e = data;
+    input_activity(s);
     wlr_cursor_warp_absolute(s->cursor, &e->pointer->base, e->x, e->y);
     pointer_update(s, e->time_msec);
 }
 static void button(struct wl_listener *listener, void *data) {
     struct server *s = wl_container_of(listener, s, button);
     struct wlr_pointer_button_event *e = data;
-    if (s->config.diagnostics)
-        log_msg(LOG_INFO, "input button=%u state=%u modifiers=%u grab=%d client_buttons=%zu",
-                e->button, e->state, modifiers(s), s->grab_mode,
-                s->seat->pointer_state.button_count);
+    input_activity(s);
+    struct wlr_surface *xsurface = NULL;
+    double xs, ys;
+    view_at(s, s->cursor->x, s->cursor->y, &xsurface, &xs, &ys);
+    if (xwayland_button(s, xsurface, e->button, e->state == WL_POINTER_BUTTON_STATE_PRESSED,
+                        modifiers(s)))
+        return;
     bool consumed = e->button < KEY_CNT && s->pointer_consumed[e->button];
     if (e->state == WL_POINTER_BUTTON_STATE_RELEASED && consumed)
         s->pointer_consumed[e->button] = false;
-    if (e->state == WL_POINTER_BUTTON_STATE_RELEASED && s->grab_mode == ACT_PAN &&
-        e->button == s->grab_button) {
-        s->grab_mode = ACT_NONE;
-        camera_pan_end(s);
-        if (s->config.diagnostics)
-            log_msg(LOG_INFO, "camera pan end at=%.2f,%.2f zoom=%.4f", s->camera.x, s->camera.y,
-                    s->camera.zoom);
-        pointer_update(s, e->time_msec);
-        return;
-    }
     if (e->state == WL_POINTER_BUTTON_STATE_RELEASED && s->grabbed && e->button == s->grab_button) {
         if (s->grab_mode == ACT_RESIZE)
             wlr_xdg_toplevel_set_resizing(s->grabbed->xdg, false);
@@ -181,10 +197,7 @@ static void button(struct wl_listener *listener, void *data) {
     }
     if (consumed)
         return;
-    /* A camera grab owns every pointer button until its initiating release.
-     * Remember extra presses so their later releases cannot reach a client. */
-    if (s->grab_mode == ACT_PAN ||
-        (s->grabbed && s->grab_button < KEY_CNT && s->pointer_consumed[s->grab_button])) {
+    if (s->grabbed && s->grab_button < KEY_CNT && s->pointer_consumed[s->grab_button]) {
         if (e->state == WL_POINTER_BUTTON_STATE_PRESSED && e->button < KEY_CNT)
             s->pointer_consumed[e->button] = true;
         return;
@@ -193,34 +206,6 @@ static void button(struct wl_listener *listener, void *data) {
         struct wlr_surface *surface;
         double sx, sy;
         struct view *v = view_at(s, s->cursor->x, s->cursor->y, &surface, &sx, &sy);
-        if (s->overview && (v || !surface)) {
-            if (e->button == BTN_LEFT && v)
-                camera_select(s, v);
-            if (e->button < KEY_CNT)
-                s->pointer_consumed[e->button] = true;
-            return;
-        }
-        for (size_t i = 0; i < s->config.binding_count; i++) {
-            struct binding *b = &s->config.bindings[i];
-            if (b->action == ACT_PAN && b->button == e->button && b->modifiers == modifiers(s) &&
-                !s->grabbed && s->seat->pointer_state.button_count == 0 &&
-                !wlr_seat_pointer_has_grab(s->seat)) {
-                camera_set(s, s->camera, false);
-                s->overview = false;
-                s->grab_mode = ACT_PAN;
-                if (s->config.diagnostics)
-                    log_msg(LOG_INFO, "camera pan begin button=%u modifiers=%u at=%.2f,%.2f",
-                            e->button, modifiers(s), s->cursor->x, s->cursor->y);
-                s->camera_input_time = 0;
-                s->grab_x = s->cursor->x;
-                s->grab_y = s->cursor->y;
-                s->grab_button = e->button;
-                wlr_seat_pointer_notify_clear_focus(s->seat);
-                if (e->button < KEY_CNT)
-                    s->pointer_consumed[e->button] = true;
-                return;
-            }
-        }
         struct wlr_layer_surface_v1 *focused_layer =
             s->layer_focus ? wlr_layer_surface_v1_try_from_wlr_surface(s->layer_focus) : NULL;
         bool exclusive =
@@ -240,7 +225,7 @@ static void button(struct wl_listener *listener, void *data) {
             view_focus(v);
             keyboard_focus(s, v->xdg->base->surface);
         }
-        for (size_t i = 0; v && i < s->config.binding_count; i++) {
+        for (size_t i = 0; !s->locked && v && i < s->config.binding_count; i++) {
             struct binding *b = &s->config.bindings[i];
             if (!v->is_fullscreen && (b->action == ACT_MOVE || b->action == ACT_RESIZE) &&
                 b->button == e->button && b->modifiers == modifiers(s)) {
@@ -259,28 +244,8 @@ static void button(struct wl_listener *listener, void *data) {
 static void axis(struct wl_listener *listener, void *data) {
     struct server *s = wl_container_of(listener, s, axis);
     struct wlr_pointer_axis_event *e = data;
-    if (s->config.diagnostics)
-        log_msg(LOG_INFO, "input axis orientation=%u delta=%.4f discrete=%d modifiers=%u grab=%d",
-                e->orientation, e->delta, e->delta_discrete, modifiers(s), s->grab_mode);
-    if (s->grab_mode == ACT_PAN || s->grabbed)
-        return;
-    if (e->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL) {
-        double delta = e->delta_discrete ? e->delta_discrete : e->delta;
-        for (size_t i = 0; i < s->config.binding_count; i++) {
-            struct binding *b = &s->config.bindings[i];
-            if (b->scroll && b->modifiers == modifiers(s) &&
-                (delta == 0 || b->scroll == (delta < 0 ? -1 : 1))) {
-                /* wlroots discrete values use v120 (120 per wheel detent).
-                 * Continuous/finger sources use logical scroll distance. */
-                double steps =
-                    e->delta_discrete ? fabs(e->delta_discrete / 120.0) : fabs(e->delta / 15.0);
-                if (steps > 0)
-                    camera_zoom(s, steps * (b->action == ACT_ZOOM_IN ? 1 : -1));
-                return;
-            }
-        }
-    }
-    if (s->overview || s->grab_mode == ACT_PAN)
+    input_activity(s);
+    if (s->grabbed)
         return;
     wlr_seat_pointer_notify_axis(s->seat, e->time_msec, e->orientation, e->delta, e->delta_discrete,
                                  e->source, e->relative_direction);
@@ -293,8 +258,7 @@ static void frame(struct wl_listener *listener, void *data) {
 static void request_cursor(struct wl_listener *listener, void *data) {
     struct server *s = wl_container_of(listener, s, request_cursor);
     struct wlr_seat_pointer_request_set_cursor_event *e = data;
-    if (!s->grabbed && !s->overview && s->grab_mode != ACT_PAN &&
-        s->seat->pointer_state.focused_client == e->seat_client)
+    if (!s->grabbed && s->seat->pointer_state.focused_client == e->seat_client)
         wlr_cursor_set_surface(s->cursor, e->surface, e->hotspot_x, e->hotspot_y);
 }
 static void request_selection(struct wl_listener *listener, void *data) {

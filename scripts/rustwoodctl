@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Send one action or query status on a Rustwood WM session socket."""
+import argparse
+import os
+from pathlib import Path
+import socket
+import tempfile
+p=argparse.ArgumentParser(description=__doc__)
+p.add_argument('--socket', default=os.environ.get('RUSTWOOD_SOCKET'))
+p.add_argument('action', help='status, reload, workspace_1..9, send_to_1..9, restore, fullscreen, …')
+a=p.parse_args()
+if not a.socket:
+    p.error('set RUSTWOOD_SOCKET or pass --socket; do not guess another session')
+with tempfile.TemporaryDirectory(prefix='rustwoodctl-',dir=os.environ.get('XDG_RUNTIME_DIR')) as d:
+    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as s:
+        s.settimeout(3)
+        s.bind(str(Path(d)/'reply'))
+        s.connect(a.socket)
+        s.send(a.action.encode())
+        reply=s.recv(4096).decode()
+        print(reply)
+        raise SystemExit(1 if reply.startswith('error:') else 0)

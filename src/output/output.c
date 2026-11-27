@@ -1,85 +1,199 @@
 #include "log.h"
 #include "server.h"
-#include <math.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <wlr/backend/session.h>
 #include <wlr/backend/wayland.h>
+#include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_output.h>
-static int motion_frame(void *data) {
-    struct output *o = data;
-    if (o->server->camera_animating && o->wlr->enabled &&
-        (!o->server->session || o->server->session->active))
-        wlr_output_schedule_frame(o->wlr);
-    return 0;
+#include <wlr/types/wlr_output_management_v1.h>
+static void output_commit(struct wl_listener *l, void *data) {
+    struct output *o = wl_container_of(l, o, commit);
+    struct wlr_output_event_commit *e = data;
+    if (e->state->committed & WLR_OUTPUT_STATE_BUFFER)
+        o->buffer_commits++;
 }
-static void continue_motion(struct output *o) {
-    if (!o->server->camera_animating)
-        return;
-    if (o->wlr->frame_pending) {
-        /* A submitted buffer provides the next backend/presentation clock. */
-        wlr_output_schedule_frame(o->wlr);
-    } else {
-        /* Empty damage can skip submission entirely. Queue at the output's
-         * period rather than repeatedly scheduling immediate idle frames.
-         * No pixels need redrawing just to advance an invisible transform. */
-        double period_ms = o->wlr->refresh > 0 ? 1000000.0 / o->wlr->refresh : 1000.0 / 60;
-        wl_event_source_timer_update(o->motion_frame_timer, (int)ceil(period_ms));
+static void present(struct wl_listener *l, void *data) {
+    struct output *o = wl_container_of(l, o, present);
+    struct wlr_output_event_present *e = data;
+    if (o->server->locked && e->presented && (int32_t)(e->commit_seq - o->lock_commit_seq) >= 0) {
+        o->lock_presented = true;
+        lock_check_presented(o->server);
     }
 }
 static void frame(struct wl_listener *listener, void *data) {
     (void)data;
     struct output *o = wl_container_of(listener, o, frame);
-    wl_event_source_timer_update(o->motion_frame_timer, 0);
     struct wlr_scene_output *scene = wlr_scene_get_scene_output(o->server->scene, o->wlr);
     if (!scene || (o->server->session && !o->server->session->active))
         return;
-    struct timespec frame_time;
-    clock_gettime(CLOCK_MONOTONIC, &frame_time);
-    double frame_ms = frame_time.tv_sec * 1000.0 + frame_time.tv_nsec / 1000000.0;
-    if (o->frame_updated > 0)
-        o->frame_ms = frame_ms - o->frame_updated;
-    o->frame_updated = frame_ms;
-    /* A shared monotonic clock counts elapsed time once even when outputs have
-     * different rates. No output becomes dependent on another output's frame
-     * callbacks (e.g. a minimized nested output or a disabled DRM connector). */
-    camera_frame(o->server);
-    camera_refresh(o->server);
-    if (!wlr_scene_output_commit(scene, NULL)) {
-        log_msg(LOG_ERROR, "output frame commit failed");
-        continue_motion(o);
-        return;
+    o->frames++;
+    /* wlroots owns damage, swapchains, frame scheduling and direct scanout. */
+    if (wlr_scene_output_needs_frame(scene)) {
+        if (!wlr_scene_output_commit(scene, NULL)) {
+            log_msg(LOG_ERROR, "output frame commit failed");
+            return;
+        }
     }
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     wlr_scene_output_send_frame_done(scene, &now);
-    continue_motion(o);
+}
+void output_publish(struct server *s) {
+    if (!s->output_manager || s->shutting_down)
+        return;
+    struct wlr_output_configuration_v1 *config = wlr_output_configuration_v1_create();
+    if (!config)
+        return;
+    struct output *o;
+    wl_list_for_each(o, &s->outputs, link) {
+        struct wlr_output_configuration_head_v1 *head =
+            wlr_output_configuration_head_v1_create(config, o->wlr);
+        if (!head)
+            continue;
+        struct wlr_box box;
+        wlr_output_layout_get_box(s->layout, o->wlr, &box);
+        head->state.x = box.x;
+        head->state.y = box.y;
+    }
+    wlr_output_manager_v1_set_configuration(s->output_manager, config);
+}
+static const struct monitor_config *monitor(const struct config *c, const char *name) {
+    for (size_t i = 0; i < c->monitor_count; i++)
+        if (!strcmp(c->monitors[i].name, name))
+            return &c->monitors[i];
+    return NULL;
+}
+static void monitor_state(struct wlr_output *wlr, const struct monitor_config *m,
+                          struct wlr_output_state *state) {
+    wlr_output_state_set_enabled(state, m ? m->enabled : true);
+    if (m)
+        wlr_output_state_set_scale(state, m->scale);
+    struct wlr_output_mode *mode = wlr_output_preferred_mode(wlr);
+    if (m && m->width) {
+        struct wlr_output_mode *candidate;
+        mode = NULL;
+        wl_list_for_each(candidate, &wlr->modes,
+                         link) if (candidate->width == m->width && candidate->height == m->height &&
+                                   (!m->refresh || candidate->refresh == m->refresh)) {
+            mode = candidate;
+            break;
+        }
+        if (!mode)
+            wlr_output_state_set_custom_mode(state, m->width, m->height, m->refresh);
+    }
+    if (mode)
+        wlr_output_state_set_mode(state, mode);
+}
+bool outputs_commit(struct server *s, const struct wlr_backend_output_state *states, size_t count) {
+    if (!wlr_backend_test(s->backend, states, count))
+        return false;
+    struct wlr_output_configuration_v1 *saved = wlr_output_configuration_v1_create();
+    if (!saved)
+        return false;
+    bool allocated = true;
+    for (size_t i = 0; i < count; i++)
+        if (!wlr_output_configuration_head_v1_create(saved, states[i].output))
+            allocated = false;
+    size_t restore_count = 0;
+    struct wlr_backend_output_state *restore =
+        allocated ? wlr_output_configuration_v1_build_state(saved, &restore_count) : NULL;
+    bool ok = false;
+    if (restore) {
+        ok = wlr_backend_commit(s->backend, states, count);
+        if (!ok && !wlr_backend_commit(s->backend, restore, restore_count))
+            server_fail(s, "output transaction and rollback both failed");
+        for (size_t i = 0; i < restore_count; i++)
+            wlr_output_state_finish(&restore[i].base);
+        free(restore);
+    }
+    wlr_output_configuration_v1_destroy(saved);
+    return ok;
+}
+bool output_configure(struct server *s, const struct config *config, bool test) {
+    size_t n = wl_list_length(&s->outputs), i = 0;
+    if (!n)
+        return true;
+    struct wlr_backend_output_state *states = calloc(n, sizeof(*states));
+    if (!states)
+        return false;
+    struct output *o;
+    bool any = false;
+    wl_list_for_each(o, &s->outputs, link) {
+        states[i].output = o->wlr;
+        wlr_output_state_init(&states[i].base);
+        const struct monitor_config *m = monitor(config, o->wlr->name);
+        if (m)
+            monitor_state(o->wlr, m, &states[i].base);
+        any |= m ? m->enabled : o->wlr->enabled;
+        i++;
+    }
+    bool ok =
+        any && (test ? wlr_backend_test(s->backend, states, n) : outputs_commit(s, states, n));
+    for (i = 0; i < n; i++)
+        wlr_output_state_finish(&states[i].base);
+    free(states);
+    if (ok && !test) {
+        wl_list_for_each(o, &s->outputs, link) {
+            const struct monitor_config *m = monitor(config, o->wlr->name);
+            if (!o->wlr->enabled)
+                wlr_output_layout_remove(s->layout, o->wlr);
+            else {
+                struct wlr_output_layout_output *lo =
+                    m ? wlr_output_layout_add(s->layout, o->wlr, m->x, m->y)
+                      : wlr_output_layout_get(s->layout, o->wlr);
+                struct wlr_scene_output *so = wlr_scene_get_scene_output(s->scene, o->wlr);
+                if (lo && so)
+                    wlr_scene_output_layout_add_output(s->scene_layout, lo, so);
+            }
+        }
+        layers_arrange(s);
+        views_reflow(s);
+        lock_reflow(s);
+        output_publish(s);
+    }
+    return ok;
 }
 static void request_state(struct wl_listener *listener, void *data) {
     struct output *o = wl_container_of(listener, o, request_state);
     struct wlr_output_event_request_state *e = data;
     if (!wlr_output_commit_state(o->wlr, e->state))
-        log_msg(LOG_WARN, "output state request rejected");
-    struct wlr_box box;
-    wlr_output_layout_get_box(o->server->layout, o->wlr, &box);
-    wlr_scene_node_set_position(&o->background->node, box.x, box.y);
-    wlr_scene_rect_set_size(o->background, box.width, box.height);
+        log_msg(LOG_WARN, "output state rejected");
+    layers_arrange(o->server);
+    views_reflow(o->server);
+    output_publish(o->server);
 }
 static void destroy(struct wl_listener *listener, void *data) {
     (void)data;
     struct output *o = wl_container_of(listener, o, destroy);
-    wl_event_source_remove(o->motion_frame_timer);
-    wl_list_remove(&o->frame.link);
-    wl_list_remove(&o->request_state.link);
-    wl_list_remove(&o->destroy.link);
+    struct server *s = o->server;
     wl_list_remove(&o->link);
+    struct view *v;
+    wl_list_for_each(v, &s->views, focus.link) if (v->output == o) {
+        v->output = NULL;
+        struct output *other;
+        wl_list_for_each(other, &s->outputs, link) if (other->wlr->enabled) {
+            v->output = other;
+            break;
+        }
+        if (v->foreign && v->output)
+            wlr_foreign_toplevel_handle_v1_output_enter(v->foreign, v->output->wlr);
+    }
+    rw_unlisten(&o->commit);
+    rw_unlisten(&o->present);
+    rw_unlisten(&o->frame);
+    rw_unlisten(&o->request_state);
+    rw_unlisten(&o->destroy);
     wlr_scene_node_destroy(&o->background->node);
-    if (!o->server->shutting_down && wl_list_empty(&o->server->outputs) && wlr_output_is_wl(o->wlr))
-        wl_display_terminate(o->server->display);
-    if (o->grid)
-        wlr_scene_node_destroy(&o->grid->node);
-    if (o->hud)
-        wlr_scene_node_destroy(&o->hud->node);
+    if (!s->shutting_down) {
+        layers_arrange(s);
+        views_reflow(s);
+        lock_reflow(s);
+        output_publish(s);
+        if (wl_list_empty(&s->outputs) && wlr_output_is_wl(o->wlr))
+            wl_display_terminate(s->display);
+    }
     free(o);
 }
 void output_new(struct wl_listener *listener, void *data) {
@@ -89,17 +203,23 @@ void output_new(struct wl_listener *listener, void *data) {
         server_fail(s, "output renderer init failed");
         return;
     }
+    const struct monitor_config *m = monitor(&s->config, wlr->name);
     struct wlr_output_state state;
     wlr_output_state_init(&state);
-    wlr_output_state_set_enabled(&state, true);
-    struct wlr_output_mode *mode = wlr_output_preferred_mode(wlr);
-    if (mode)
-        wlr_output_state_set_mode(&state, mode);
+    monitor_state(wlr, m, &state);
     bool ok = wlr_output_commit_state(wlr, &state);
     wlr_output_state_finish(&state);
     if (!ok) {
-        server_fail(s, "output mode commit failed");
-        return;
+        log_msg(LOG_WARN, "configured output mode rejected, using preferred mode");
+        wlr_output_state_init(&state);
+        monitor_state(wlr, NULL, &state);
+        ok = wlr_output_commit_state(wlr, &state);
+        wlr_output_state_finish(&state);
+        if (!ok) {
+            server_fail(s, "output mode commit failed");
+            return;
+        }
+        m = NULL;
     }
     struct output *o = calloc(1, sizeof(*o));
     if (!o) {
@@ -108,39 +228,44 @@ void output_new(struct wl_listener *listener, void *data) {
     }
     o->server = s;
     o->wlr = wlr;
-    struct wlr_output_layout_output *lo = wlr_output_layout_add_auto(s->layout, wlr);
     struct wlr_scene_output *so = wlr_scene_output_create(s->scene, wlr);
-    if (!lo || !so) {
+    if (!so) {
         free(o);
-        server_fail(s, "output allocation failed");
+        server_fail(s, "scene output allocation failed");
         return;
     }
-    wlr_scene_output_layout_add_output(s->scene_layout, lo, so);
+    if (wlr->enabled) {
+        struct wlr_output_layout_output *lo = m ? wlr_output_layout_add(s->layout, wlr, m->x, m->y)
+                                                : wlr_output_layout_add_auto(s->layout, wlr);
+        if (!lo) {
+            free(o);
+            server_fail(s, "output layout allocation failed");
+            return;
+        }
+        wlr_scene_output_layout_add_output(s->scene_layout, lo, so);
+    }
     struct wlr_box box;
     wlr_output_layout_get_box(s->layout, wlr, &box);
+    o->usable = box;
     o->background =
         wlr_scene_rect_create(s->backgrounds, box.width, box.height, s->config.background);
     if (!o->background) {
         free(o);
-        server_fail(s, "output allocation failed");
+        server_fail(s, "background allocation failed");
         return;
     }
     wlr_scene_node_set_position(&o->background->node, box.x, box.y);
-    o->motion_frame_timer =
-        wl_event_loop_add_timer(wl_display_get_event_loop(s->display), motion_frame, o);
-    if (!o->motion_frame_timer) {
-        free(o);
-        server_fail(s, "output motion scheduling allocation failed");
-        return;
-    }
+    rw_listen(&wlr->events.commit, &o->commit, output_commit);
+    rw_listen(&wlr->events.present, &o->present, present);
     rw_listen(&wlr->events.frame, &o->frame, frame);
     rw_listen(&wlr->events.request_state, &o->request_state, request_state);
     rw_listen(&wlr->events.destroy, &o->destroy, destroy);
     wl_list_insert(&s->outputs, &o->link);
     wlr_cursor_warp_closest(s->cursor, NULL, s->cursor->x, s->cursor->y);
     wlr_cursor_set_xcursor(s->cursor, s->cursor_mgr, "default");
-    wlr_output_schedule_frame(wlr);
     layers_arrange(s);
-    log_msg(LOG_INFO, "output enabled: %s %dx%d at %d,%d", wlr->name, box.width, box.height, box.x,
-            box.y);
+    views_reflow(s);
+    lock_reflow(s);
+    output_publish(s);
+    log_msg(LOG_INFO, "output %s %dx%d at %d,%d", wlr->name, box.width, box.height, box.x, box.y);
 }

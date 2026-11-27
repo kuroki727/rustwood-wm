@@ -123,246 +123,59 @@ static void check_top(struct driver *d) {
         CHECK(d->server.seat->keyboard_state.focused_surface == v->xdg->base->surface);
 }
 static void find_headless(struct wlr_backend *backend, void *data);
-static uint32_t rendered_pixel(struct server *s, struct wlr_output *output, double x, double y) {
-    struct wlr_scene_output *scene = wlr_scene_get_scene_output(s->scene, output);
-    struct wlr_output_state state;
-    wlr_output_state_init(&state);
-    camera_refresh(s);
-    CHECK(wlr_scene_output_build_state(scene, &state, NULL));
-    CHECK(state.buffer);
-    void *pixels;
-    uint32_t format;
-    size_t stride;
-    CHECK(wlr_buffer_begin_data_ptr_access(state.buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &pixels,
-                                           &format, &stride));
-    CHECK(format == DRM_FORMAT_XRGB8888 || format == DRM_FORMAT_ARGB8888);
-    int px = (int)((x - scene->x) * output->scale);
-    int py = (int)((y - scene->y) * output->scale);
-    CHECK(px >= 0 && py >= 0 && px < state.buffer->width && py < state.buffer->height);
-    uint32_t pixel;
-    memcpy(&pixel, (char *)pixels + py * stride + px * 4, 4);
-    wlr_buffer_end_data_ptr_access(state.buffer);
-    wlr_output_state_finish(&state);
-    return pixel & 0xffffff;
-}
-static void canvas_pixel(struct server *s, struct wlr_output *output, double x, double y) {
-    CHECK(rendered_pixel(s, output, x, y) == 0x999999);
-}
-static void canvas_regression(struct driver *d) {
+static void workspace_regression(struct driver *d) {
     struct server *s = &d->server;
     struct view *v = focused(d);
-    struct point saved = v->world;
-    struct wlr_box geometry = v->xdg->base->geometry;
-    bool animations = s->config.animations;
-    s->config.animations = false;
+    struct geometry saved = {v->x, v->y, v->xdg->base->geometry.width,
+                             v->xdg->base->geometry.height};
+    workspace_send(v, 8);
+    CHECK(!view_visible(v) && !v->tree->node.enabled);
+    workspace_switch(s, 8);
+    CHECK(view_visible(v) && s->focused == v);
+    workspace_switch(s, 9);
+    CHECK(s->workspace == 8);
+    workspace_switch(s, 0);
+    CHECK(!view_visible(v));
+    workspace_switch(s, 8);
+    view_set_maximized(v, true);
+    CHECK(v->maximized && v->xdg->scheduled.maximized);
+    view_set_fullscreen(v, true);
+    CHECK(v->is_fullscreen && v->xdg->scheduled.fullscreen);
+    CHECK(!v->border[0]->node.enabled);
+    view_set_fullscreen(v, false);
+    CHECK(v->maximized && !v->is_fullscreen);
+    view_set_maximized(v, false);
+    CHECK(v->x == saved.x && v->y == saved.y);
+    CHECK(v->xdg->scheduled.width == saved.width && v->xdg->scheduled.height == saved.height);
+    view_snap(v, ACT_LEFT);
+    CHECK(v->snapped && v->x == s->config.border_width);
+    view_snap(v, ACT_RIGHT);
+    CHECK(v->x == v->output->usable.width / 2 + s->config.border_width);
+    view_set_maximized(v, true);
+    view_set_maximized(v, false);
+    CHECK(v->x == saved.x && v->y == saved.y);
+    view_set_minimized(v, true);
+    CHECK(!view_visible(v) && s->focused != v);
+    view_cycle(s);
+    CHECK(view_visible(v) && s->focused == v);
     struct wlr_backend *headless = NULL;
     wlr_multi_for_each_backend(s->backend, find_headless, &headless);
     CHECK(headless);
-    struct output *first = wl_container_of(s->outputs.next, first, link);
-    struct wlr_output *extra = wlr_headless_add_output(headless, 900, 600);
+    struct wlr_output *extra = wlr_headless_add_output(headless, 800, 600);
     CHECK(extra);
-    struct wlr_output_state state;
-    wlr_output_state_init(&state);
-    wlr_output_state_set_scale(&state, 1.5);
-    CHECK(wlr_output_commit_state(extra, &state));
-    wlr_output_state_finish(&state);
-    wlr_output_layout_add(s->layout, extra, -600, 100);
-    const double scales[] = {0.1, 0.5, 1, 2, 4};
-    for (size_t i = 0; i < sizeof(scales) / sizeof(*scales); i++) {
-        double z = scales[i];
-        view_set_world(v, -1000000000.25, -2000000.5);
-        struct camera camera = {v->world.x + 80 / z, v->world.y - 140 / z, z};
-        camera_set(s, camera, false);
-        CHECK(v->xdg->base->geometry.width == geometry.width &&
-              v->xdg->base->geometry.height == geometry.height);
-        struct wlr_surface *surface;
-        double sx, sy;
-        struct point p =
-            canvas_to_screen(s->camera, (struct point){v->world.x + 20, v->world.y + 20});
-        CHECK(view_at(s, p.x, p.y, &surface, &sx, &sy) == v);
-        CHECK(surface == v->xdg->base->surface && fabs(sx - 20) < 1e-5 && fabs(sy - 20) < 1e-5);
-        /* Both halves of a window crossing logical x=0 are actually rendered. */
-        if (z >= 0.5) {
-            canvas_pixel(s, extra, -40, 160);
-            canvas_pixel(s, first->wlr, 40, 160);
-        }
-        if (d->pointer_live) {
-            wlr_cursor_warp_closest(s->cursor, NULL, p.x, p.y);
-            pointer_update(s, 100);
-            CHECK(s->seat->pointer_state.focused_surface == surface);
-            CHECK(fabs(s->seat->pointer_state.sx - 20) < 1e-5);
-            pointer_button(d, BTN_LEFT, true);
-            pointer_motion(d, 100, 0);
-            CHECK(s->seat->pointer_state.focused_surface == surface);
-            CHECK(fabs(s->seat->pointer_state.sx - (20 + 100 / z)) < 1e-5);
-            pointer_button(d, BTN_LEFT, false);
-            wlr_cursor_warp_closest(s->cursor, NULL, p.x, p.y);
-            pointer_update(s, 100);
-            view_begin_interactive(v, ACT_MOVE, 0, BTN_LEFT);
-            struct point start = v->world;
-            pointer_motion(d, 4, 3);
-            CHECK(fabs(v->world.x - start.x - 4 / z) < 1e-5);
-            CHECK(fabs(v->world.y - start.y - 3 / z) < 1e-5);
-            pointer_button(d, BTN_LEFT, false);
-            CHECK(!s->grabbed);
-            view_begin_interactive(v, ACT_RESIZE, 10, BTN_RIGHT);
-            pointer_motion(d, 10, 5);
-            CHECK(v->xdg->scheduled.width == geometry.width + (int)(10 / z));
-            pointer_button(d, BTN_RIGHT, false);
-            /* Restore scheduled size before returning to the client. */
-            wlr_xdg_toplevel_set_size(v->xdg, geometry.width, geometry.height);
-        }
-    }
-    struct point fixed = v->world;
+    struct output *o;
+    wl_list_for_each(o, &s->outputs, link) if (o->wlr == extra) v->output = o;
+    view_set_position(v, 700, 500);
     wlr_output_destroy(extra);
-    CHECK(v->world.x == fixed.x && v->world.y == fixed.y); /* hotplug never rescues windows */
-    camera_set(s, (struct camera){0, 0, 1}, false);
-    camera_action(s, ACT_OVERVIEW);
-    CHECK(s->overview && s->camera.zoom < s->config.min_zoom);
-    struct point center =
-        canvas_to_screen(s->camera, (struct point){v->world.x + geometry.width / 2.0,
-                                                   v->world.y + geometry.height / 2.0});
-    struct wlr_surface *surface;
-    double sx, sy;
-    CHECK(view_at(s, center.x, center.y, &surface, &sx, &sy) == v);
-    if (d->pointer_live) {
-        wlr_cursor_warp_closest(s->cursor, NULL, center.x, center.y);
-        pointer_update(s, 100);
-        CHECK(!s->seat->pointer_state.focused_surface);
-        pointer_button(d, BTN_LEFT, true);
-        pointer_button(d, BTN_LEFT, false);
-        CHECK(!s->overview && s->focused == v && s->seat->pointer_state.button_count == 0);
-    } else
-        camera_select(s, v);
-    CHECK(s->camera.zoom == 1);
-    CHECK(fabs(s->camera.x) > 1000000);
-    view_set_world(v, saved.x, saved.y);
-    camera_set(s, (struct camera){0, 0, 1}, false);
-    if (d->keyboard_live && d->pointer_live) {
-        point_at_focus(d);
-        struct point before = v->world;
-        key_event(d, KEY_LEFTALT, true);
-        pointer_button(d, BTN_LEFT, true);
-        CHECK(s->grab_mode == ACT_PAN);
-        pointer_motion(d, 20, 15);
-        CHECK(s->camera.x == -20 && s->camera.y == -15);
-        CHECK(v->world.x == before.x && v->world.y == before.y);
-        CHECK(!s->seat->pointer_state.focused_surface && s->seat->pointer_state.button_count == 0);
-        /* Releasing Alt must not break capture, nor can another button steal it. */
-        key_event(d, KEY_LEFTALT, false);
-        key_event(d, KEY_LEFTMETA, true);
-        pointer_button(d, BTN_RIGHT, true);
-        CHECK(s->grab_mode == ACT_PAN && !s->grabbed);
-        CHECK(s->seat->pointer_state.button_count == 0);
-        pointer_button(d, BTN_LEFT, false);
-        CHECK(s->grab_mode == ACT_NONE && !s->pointer_consumed[BTN_LEFT]);
-        pointer_button(d, BTN_RIGHT, false);
-        CHECK(s->seat->pointer_state.button_count == 0 && !s->pointer_consumed[BTN_RIGHT]);
-        key_event(d, KEY_LEFTMETA, false);
-        key_event(d, KEY_LEFTALT, true);
-        struct point anchor = {s->cursor->x, s->cursor->y};
-        struct point world = canvas_to_world(s->camera, anchor);
-        struct wlr_pointer_axis_event axis = {.pointer = &d->pointer,
-                                              .orientation = WL_POINTER_AXIS_VERTICAL_SCROLL,
-                                              .delta = -15,
-                                              .source = WL_POINTER_AXIS_SOURCE_WHEEL};
-        wl_signal_emit_mutable(&d->pointer.events.axis, &axis);
-        CHECK(s->camera.zoom > 1);
-        axis.delta = 15;
-        wl_signal_emit_mutable(&d->pointer.events.axis, &axis);
-        CHECK(fabs(s->camera.zoom - 1) < 1e-6);
-        struct point after = canvas_to_world(s->camera, anchor);
-        CHECK(fabs(after.x - world.x) < 1e-6 && fabs(after.y - world.y) < 1e-6);
-        key_event(d, KEY_LEFTALT, false);
-        /* A client implicit drag cannot be hijacked by camera controls. */
-        pointer_button(d, BTN_LEFT, true);
-        key_event(d, KEY_LEFTALT, true);
-        pointer_button(d, BTN_MIDDLE, true);
-        CHECK(s->grab_mode == ACT_NONE);
-        pointer_button(d, BTN_MIDDLE, false);
-        pointer_button(d, BTN_LEFT, false);
-        key_event(d, KEY_LEFTALT, false);
-        key_event(d, KEY_LEFTMETA, true);
-        key_event(d, KEY_F, true);
-        key_event(d, KEY_F, false);
-        CHECK(v->is_fullscreen && v->xdg->scheduled.fullscreen);
-        camera_set(s, (struct camera){900, -700, 0.5}, false);
-        CHECK(view_at(s, 50, 60, &surface, &sx, &sy) == v);
-        CHECK(fabs(sx - 50) < 1e-6 && fabs(sy - 60) < 1e-6);
-        canvas_pixel(s, first->wlr, 50, 60);
-        key_event(d, KEY_F, true);
-        key_event(d, KEY_F, false);
-        key_event(d, KEY_LEFTMETA, false);
-        CHECK(!v->is_fullscreen && !v->xdg->scheduled.fullscreen);
-        CHECK(v->world.x == saved.x && v->world.y == saved.y);
-    }
-    camera_set(s, (struct camera){0, 0, 1}, false);
-    /* Exercise output-paced completion as well as the pure motion tests. */
-    s->config.animations = true;
-    double duration = s->config.zoom_response_ms;
-    s->config.zoom_response_ms = 24;
-    struct point anchor = {300, 200};
-    struct point anchored_world = canvas_to_world(s->camera, anchor);
-    struct camera target = canvas_zoom_at(s->camera, anchor, 2);
-    camera_set(s, target, true);
-    CHECK(s->camera_animating && s->camera.zoom == 1);
-    int ticks = 0;
-    while (s->camera_animating && ticks++ < 100) {
-        CHECK(wl_event_loop_dispatch(wl_display_get_event_loop(s->display), 10) >= 0);
-        struct point screen = canvas_to_screen(s->camera, anchored_world);
-        CHECK(fabs(screen.x - anchor.x) < 1e-5 && fabs(screen.y - anchor.y) < 1e-5);
-        struct point p =
-            canvas_to_screen(s->camera, (struct point){v->world.x + 20, v->world.y + 20});
-        struct wlr_surface *surface;
-        double sx, sy;
-        CHECK(view_at(s, p.x, p.y, &surface, &sx, &sy) == v && surface);
-        CHECK(fabs(sx - 20) < 1e-5 && fabs(sy - 20) < 1e-5);
-    }
-    CHECK(!s->camera_animating && s->camera.zoom == 2);
-    camera_set(s, (struct camera){0, 0, 1}, false);
-    s->config.zoom_response_ms = duration;
-    s->config.animations = animations;
-    fprintf(stderr, "canvas: world/input/resize/overview/pan/zoom and scaled output pixels OK\n");
-}
-static void camera_capture_regression(struct driver *d) {
-    struct server *s = &d->server;
-    struct view *v = focused(d);
-    struct point world = v->world;
-    bool animations = s->config.animations;
-    s->config.animations = false;
-    point_at_focus(d);
-    key_event(d, KEY_LEFTALT, true);
-    pointer_button(d, BTN_LEFT, true);
-    CHECK(s->grab_mode == ACT_PAN && !s->seat->pointer_state.focused_surface);
-    key_event(d, KEY_LEFTALT, false);
-    pointer_motion(d, 20, 15);
-    pointer_button(d, BTN_RIGHT, true);
-    struct wlr_pointer_axis_event axis = {.pointer = &d->pointer,
-                                          .orientation = WL_POINTER_AXIS_VERTICAL_SCROLL,
-                                          .delta = -15,
-                                          .source = WL_POINTER_AXIS_SOURCE_WHEEL};
-    wl_signal_emit_mutable(&d->pointer.events.axis, &axis);
-    CHECK(s->camera.zoom == 1 && s->camera.x == -20 && s->camera.y == -15);
-    CHECK(s->seat->pointer_state.button_count == 0);
-    CHECK(v->world.x == world.x && v->world.y == world.y);
-    pointer_button(d, BTN_LEFT, false);
-    pointer_button(d, BTN_RIGHT, false);
-    camera_set(s, (struct camera){0, 0, 1}, false);
-    point_at_focus(d);
-    key_event(d, KEY_LEFTMETA, true);
-    pointer_button(d, BTN_LEFT, true);
-    CHECK(s->grabbed == v && s->grab_mode == ACT_MOVE);
-    key_event(d, KEY_LEFTMETA, false);
-    key_event(d, KEY_LEFTALT, true);
-    wl_signal_emit_mutable(&d->pointer.events.axis, &axis);
-    pointer_button(d, BTN_RIGHT, true);
-    CHECK(s->grabbed == v && s->grab_mode == ACT_MOVE && s->camera.zoom == 1);
-    CHECK(s->seat->pointer_state.button_count == 0);
-    pointer_button(d, BTN_LEFT, false);
-    pointer_button(d, BTN_RIGHT, false);
-    key_event(d, KEY_LEFTALT, false);
-    CHECK(!s->grabbed && s->grab_mode == ACT_NONE);
-    s->config.animations = animations;
+    CHECK(v->output && v->output->wlr != extra && view_visible(v));
+    CHECK(v->x < v->output->usable.width && v->y < v->output->usable.height);
+    view_set_position(v, saved.x, saved.y);
+    workspace_send(v, 0);
+    workspace_switch(s, 0);
+    view_focus(v);
+    fprintf(
+        stderr,
+        "workspace: nine desktops, send/focus, minimize/restore, geometry, halves, hotplug OK\n");
 }
 static int command(int fd, uint32_t mask, void *data) {
     (void)mask;
@@ -381,10 +194,6 @@ static int command(int fd, uint32_t mask, void *data) {
         double sx, sy;
         CHECK(!view_at(s, 640, 360, &surface, &sx, &sy));
         CHECK(surface == s->layer_focus);
-        camera_set(s, (struct camera){-4000, 2000, 0.5}, false);
-        CHECK(!view_at(s, 640, 360, &surface, &sx, &sy));
-        CHECK(surface == s->layer_focus);
-        camera_set(s, (struct camera){0, 0, 1}, false);
         break;
     }
     case 'J':
@@ -451,11 +260,8 @@ static int command(int fd, uint32_t mask, void *data) {
         wl_signal_emit_mutable(&d->pointer.events.frame, NULL);
         break;
     }
-    case 'g':
-        camera_capture_regression(d);
-        break;
     case 'B':
-        canvas_regression(d);
+        workspace_regression(d);
         break;
     case 'S':
         CHECK(wl_list_length(&s->views) == 2);
@@ -463,7 +269,6 @@ static int command(int fd, uint32_t mask, void *data) {
         break;
     case 'C':
         action_run(s, ACT_CYCLE);
-        camera_set(s, (struct camera){0, 0, 1}, false);
         check_top(d);
         break;
     case 'M': {
@@ -534,11 +339,6 @@ static int command(int fd, uint32_t mask, void *data) {
         double sx, sy;
         CHECK(view_at(s, x + 5, y + 5, &surface, &sx, &sy) == v);
         CHECK(surface == popup->base->surface);
-        struct point anchor = {x + 5, y + 5};
-        camera_set(s, canvas_zoom_at(s->camera, anchor, 0.5), false);
-        CHECK(view_at(s, anchor.x, anchor.y, &surface, &sx, &sy) == v);
-        CHECK(surface == popup->base->surface);
-        camera_set(s, (struct camera){0, 0, 1}, false);
         break;
     }
     case 'D':
@@ -615,7 +415,6 @@ static void run_client(const char *path, bool hold, const char *version, bool de
                        const char *seat_version) {
     struct driver d = {0};
     config_defaults(&d.server.config);
-    d.server.config.pan_sensitivity = 1; /* Legacy capture fixtures use 1:1 pan. */
     setenv("WLR_BACKENDS", "headless", 1);
     setenv("WLR_HEADLESS_OUTPUTS", "1", 1);
     setenv("WLR_RENDERER", "pixman", 1);
@@ -815,156 +614,16 @@ static void renderer_fallback(void) {
     CHECK(fallback.renderer);
     server_finish(&fallback);
 }
-static void motion_regression(struct driver *d) {
-    struct server *s = &d->server;
-    config_defaults(&s->config);
-    add_keyboard(d);
-    add_pointer(d);
-    camera_set(s, (struct camera){0, 0, 1}, false);
-    struct output *motion_output = wl_container_of(s->outputs.next, motion_output, link);
-    struct frame_counter moving = {0};
-    rw_listen(&motion_output->wlr->events.frame, &moving.frame, count_frame);
-    struct timespec start, end;
-    clock_gettime(CLOCK_MONOTONIC, &start);
-    camera_pan(s, 100, 0, 100);
-    CHECK(s->camera.x == 0 && s->camera_target.x == -65 && s->camera_animating);
-    int ticks = 0;
-    while (s->camera_animating && ticks++ < 300)
-        CHECK(wl_event_loop_dispatch(wl_display_get_event_loop(s->display), 10) >= 0);
-    CHECK(!s->camera_animating && s->camera.x == -65);
-    clock_gettime(CLOCK_MONOTONIC, &end);
-    double elapsed = end.tv_sec - start.tv_sec + (end.tv_nsec - start.tv_nsec) / 1e9;
-    CHECK(moving.count > 0 && moving.count < elapsed * 120 + 5);
-    rw_unlisten(&moving.frame);
-    fprintf(stderr, "motion: static-scene pan %u frame callbacks in %.2f ms (no busy loop)\n",
-            moving.count, elapsed * 1000);
-    /* Actual v120-only input, fractional detents, and finger scroll. */
-    key_event(d, KEY_LEFTALT, true);
-    struct point anchor = {s->cursor->x, s->cursor->y};
-    struct point world = canvas_to_world(s->camera, anchor);
-    struct wlr_pointer_axis_event axis = {.pointer = &d->pointer,
-                                          .orientation = WL_POINTER_AXIS_VERTICAL_SCROLL,
-                                          .source = WL_POINTER_AXIS_SOURCE_WHEEL,
-                                          .delta_discrete = -30};
-    for (int i = 0; i < 4; i++)
-        wl_signal_emit_mutable(&d->pointer.events.axis, &axis);
-    CHECK(fabs(s->camera_target.zoom - exp(s->config.zoom_sensitivity)) < 1e-12);
-    double target = s->camera_target.zoom;
-    axis.delta_discrete = 0;
-    axis.delta = -1.5;
-    axis.source = WL_POINTER_AXIS_SOURCE_FINGER;
-    wl_signal_emit_mutable(&d->pointer.events.axis, &axis);
-    CHECK(fabs(s->camera_target.zoom - target * exp(0.1 * s->config.zoom_sensitivity)) < 1e-12);
-    ticks = 0;
-    while (s->camera.zoom == 1 && ticks++ < 100)
-        CHECK(wl_event_loop_dispatch(wl_display_get_event_loop(s->display), 10) >= 0);
-    CHECK(s->camera.zoom > 1 && s->camera_animating);
-    double shown = s->camera.zoom;
-    axis.delta = 1.5;
-    wl_signal_emit_mutable(&d->pointer.events.axis, &axis);
-    CHECK(s->camera_target.zoom < shown); /* reversal drops pending zoom distance */
-    ticks = 0;
-    while (s->camera_animating && ticks++ < 300) {
-        CHECK(wl_event_loop_dispatch(wl_display_get_event_loop(s->display), 10) >= 0);
-        struct point p = canvas_to_screen(s->camera, world);
-        CHECK(fabs(p.x - anchor.x) < 1e-7 && fabs(p.y - anchor.y) < 1e-7);
-    }
-    CHECK(!s->camera_animating);
-    key_event(d, KEY_LEFTALT, false);
-    camera_action(s, ACT_ZOOM_RESET);
-    ticks = 0;
-    while (s->camera_animating && ticks++ < 300)
-        CHECK(wl_event_loop_dispatch(wl_display_get_event_loop(s->display), 10) >= 0);
-    CHECK(s->camera.zoom == 1 && !s->camera_animating);
-    /* No timer or camera work remains after convergence. Headless can still
-     * deliver backend frames; these must not submit fresh scene buffers. */
-    for (int i = 0; i < 10; i++)
-        CHECK(wl_event_loop_dispatch(wl_display_get_event_loop(s->display), 10) >= 0);
-    struct output *o = wl_container_of(s->outputs.next, o, link);
-    struct frame_counter counter = {0};
-    rw_listen(&o->wlr->events.commit, &counter.commit, count_commit);
-    double updated = s->camera_updated;
-    for (int i = 0; i < 20; i++)
-        CHECK(wl_event_loop_dispatch(wl_display_get_event_loop(s->display), 10) >= 0);
-    CHECK(counter.buffers == 0 && s->camera_updated == updated);
-    rw_unlisten(&counter.commit);
-    /* A new gesture cancels pending distance, and responds to reversal. */
-    camera_set(s, (struct camera){0, 0, 1}, false);
-    camera_pan(s, 10, 0, 1000);
-    camera_pan(s, 10, 0, 1004);
-    CHECK(fabs(s->camera_motion.velocity.x + 1625) < 1e-9);
-    camera_pan(s, -1, 0, 1004); /* same timestamp still reverses promptly */
-    CHECK(s->camera_target.x > s->camera.x);
-    s->config.animations = false;
-    camera_pan(s, 10, 0, 1008);
-    CHECK(!s->camera_animating && s->camera.x == s->camera_target.x);
-    CHECK(s->camera_velocity.x == s->camera_motion.velocity.x && s->camera_velocity.x < 0);
-    camera_pan_end(s);
-    CHECK(s->camera_velocity.x == 0);
-    camera_set(s, (struct camera){0, 0, 1}, false);
-    remove_pointer(d);
-    remove_keyboard(d);
-    fprintf(stderr, "motion: output-paced completion, v120/finger bursts, reversal, anchor, reset "
-                    "and idle buffer commits OK\n");
-}
 static void lifecycle(const char *self) {
     for (int i = 0; i < 5; i++) {
         struct driver d = {0};
         config_defaults(&d.server.config);
-        d.server.config.pan_sensitivity = 1; /* Legacy capture fixtures use 1:1 pan. */
         setenv("WLR_BACKENDS", "headless", 1);
         setenv("WLR_HEADLESS_OUTPUTS", "1", 1);
         setenv("WLR_RENDERER", "pixman", 1);
         CHECK(server_init(&d.server, false));
         CHECK(wl_list_length(&d.server.outputs) == 1);
         CHECK(d.server.seat->capabilities == 0);
-        if (i == 1)
-            motion_regression(&d);
-        if (i == 0) {
-            struct server *s = &d.server;
-            struct output *o = wl_container_of(s->outputs.next, o, link);
-            s->config.diagnostics = true;
-            CHECK(rendered_pixel(s, o->wlr, 100, 100) == 0x756957);
-            unsigned generation = o->grid_generation;
-            camera_set(s, (struct camera){25, 10, 1}, false);
-            CHECK(rendered_pixel(s, o->wlr, 75, 90) == 0x756957);
-            CHECK(o->grid_generation == generation); /* pan reuses raster */
-            CHECK(rendered_pixel(s, o->wlr, 100, 100) != 0x756957);
-            camera_set(s, (struct camera){25, 10, 2}, false);
-            CHECK(rendered_pixel(s, o->wlr, 150, 180) == 0x756957);
-            CHECK(o->grid_generation == generation + 1);
-            CHECK(o->grid && o->hud);
-            s->config.diagnostics = false;
-            camera_set(s, (struct camera){0, 0, 1}, false);
-            CHECK(!o->grid && !o->hud);
-        }
-        if (i == 0) {
-            add_keyboard(&d);
-            add_pointer(&d);
-            struct server *s = &d.server;
-            s->config.animations = false;
-            key_event(&d, KEY_LEFTALT, true);
-            pointer_button(&d, BTN_LEFT, true);
-            CHECK(s->grab_mode == ACT_PAN);
-            key_event(&d, KEY_LEFTALT, false);
-            pointer_motion(&d, 20, 15);
-            CHECK(s->camera.x == -20 && s->camera.y == -15);
-            pointer_button(&d, BTN_RIGHT, true);
-            CHECK(s->seat->pointer_state.button_count == 0);
-            pointer_button(&d, BTN_LEFT, false);
-            pointer_button(&d, BTN_RIGHT, false);
-            CHECK(s->grab_mode == ACT_NONE && s->seat->pointer_state.button_count == 0);
-            key_event(&d, KEY_LEFTMETA, true);
-            key_event(&d, KEY_RIGHT, true);
-            key_event(&d, KEY_RIGHT, false);
-            CHECK(s->camera.x == 180);
-            key_event(&d, KEY_HOME, true);
-            key_event(&d, KEY_HOME, false);
-            CHECK(s->camera.x == 0 && s->camera.y == 0);
-            key_event(&d, KEY_LEFTMETA, false);
-            remove_pointer(&d);
-            remove_keyboard(&d);
-        }
         for (int n = 0; n < 3; n++) {
             add_keyboard(&d);
             CHECK(d.server.seat->capabilities == WL_SEAT_CAPABILITY_KEYBOARD);

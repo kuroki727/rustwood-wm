@@ -1,56 +1,83 @@
+# Unspecified tables retain defaults. A [keybindings] table replaces all bindings.
 [general]
 terminal = "kitty"
 launcher = "fuzzel"
 focus_follows_mouse = false
+autostart = []
 
 [appearance]
 background = "#181614"
+border_width = 2
+active_border = "#b8834d"
+inactive_border = "#403d3b"
 
 [window]
 placement = "center"
+snap_distance = 12
+
+[workspaces]
+count = 9
 
 [input.keyboard]
 layout = "us,ru"
 options = "grp:alt_shift_toggle"
 
+[animations]
+enabled = false
+
 [keybindings]
 "Super+Return" = "spawn_terminal"
 "Super+D" = "spawn_launcher"
 "Super+Q" = "close_window"
-"Super+Tab" = "overview"
+"Super+F" = "fullscreen"
+"Super+M" = "maximize"
+"Super+H" = "minimize"
+"Alt+Tab" = "cycle_focus"
 "Super+Shift+Q" = "exit"
+"Super+Shift+R" = "reload"
 "Super+Button1" = "move_window"
 "Super+Button3" = "resize_window"
+"Super+Left" = "snap_left"
+"Super+Right" = "snap_right"
+"Super+Up" = "snap_up"
+"Super+Down" = "snap_down"
+"Super+1" = "workspace_1"
+"Super+Shift+1" = "send_to_1"
+"Super+2" = "workspace_2"
+"Super+Shift+2" = "send_to_2"
+"Super+3" = "workspace_3"
+"Super+Shift+3" = "send_to_3"
+"Super+4" = "workspace_4"
+"Super+Shift+4" = "send_to_4"
+"Super+5" = "workspace_5"
+"Super+Shift+5" = "send_to_5"
+"Super+6" = "workspace_6"
+"Super+Shift+6" = "send_to_6"
+"Super+7" = "workspace_7"
+"Super+Shift+7" = "send_to_7"
+"Super+8" = "workspace_8"
+"Super+Shift+8" = "send_to_8"
+"Super+9" = "workspace_9"
+"Super+Shift+9" = "send_to_9"
 
-"Alt+Button1" = "pan_camera"
-"Alt+ScrollUp" = "zoom_in"
-"Alt+ScrollDown" = "zoom_out"
-"Super+Left" = "camera_left"
-"Super+Right" = "camera_right"
-"Super+Up" = "camera_up"
-"Super+Down" = "camera_down"
-"Super+Home" = "camera_home"
-"Super+0" = "zoom_reset"
-"Super+F" = "fullscreen"
+# [[monitors]]
+# name = "eDP-1"
+# x = 0
+# y = 0
+# scale = 1.0
+# width = 1920
+# height = 1080
+# refresh = 60000 # millihertz; omit mode to use preferred
+# enabled = true
 
-[camera]
-# Grid, HUD and input tracing; restart to apply (no live reload).
-diagnostics = false
-pan_sensitivity = 0.65
-pan_smoothing = true
-pan_response_ms = 35.0
-zoom_sensitivity = 0.08
-zoom_smoothing = true
-zoom_response_ms = 120.0
-zoom_to_cursor = true
-min_zoom = 0.20
-max_zoom = 3.00
-default_zoom = 1.00
-inertia = false
-inertia_friction = 8.0
-pan_step = 200.0
-overview_padding = 40.0
-
-[animations]
-enabled = true
-reduced_motion = false
+# [[rules]]
+# app_id = "firefox" # shell glob; XWayland rules use WM_CLASS
+# title = "*"       # optional glob, combined with app_id
+# workspace = 2     # 1..9; rule does not switch the current workspace
+# output = "eDP-1"
+# x = 30            # coordinates relative to output
+# y = 30
+# width = 1000
+# height = 700
+# maximized = false
+# fullscreen = false

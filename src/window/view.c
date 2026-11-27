@@ -1,126 +1,215 @@
 #include "server.h"
 #include "xdg-shell-protocol.h"
+#include <fnmatch.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
+#include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/util/edges.h>
 static void borders(struct view *v) {
     struct wlr_box g = v->xdg->base->geometry;
-    const float active[4] = {0.72f, 0.51f, 0.30f, 1.f};
-    const float inactive[4] = {0.25f, 0.24f, 0.23f, 1.f};
-    const float *color = v->server->focused == v ? active : inactive;
+    struct config *c = &v->server->config;
+    const float *color = v->server->focused == v ? c->active_border : c->inactive_border;
+    int t = c->border_width;
     int width = g.width > 0 ? g.width : 1, height = g.height > 0 ? g.height : 1;
-    if (width > INT_MAX - 4)
-        width = INT_MAX - 4;
-    int x[4] = {-2, -2, -2, width};
-    int y[4] = {-2, height, 0, 0};
+    if (width > INT_MAX - 2 * t)
+        width = INT_MAX - 2 * t;
+    int x[4] = {-t, -t, -t, width};
+    int y[4] = {-t, height, 0, 0};
     for (int i = 0; i < 4; i++) {
-        wlr_scene_rect_set_size(v->border[i], i < 2 ? width + 4 : 2, i < 2 ? 2 : height);
+        wlr_scene_rect_set_size(v->border[i], i < 2 ? width + 2 * t : t, i < 2 ? t : height);
         wlr_scene_rect_set_color(v->border[i], color);
+        wlr_scene_node_set_enabled(&v->border[i]->node, t > 0 && !v->is_fullscreen);
         wlr_scene_node_set_position(&v->border[i]->node, x[i], y[i]);
     }
 }
+void view_redecorate(struct server *s) {
+    struct view *v;
+    wl_list_for_each(v, &s->views, focus.link) borders(v);
+}
 void view_focus(struct view *v) {
-    if (!v || !v->focus.mapped)
+    if (!v || !view_visible(v) || v->server->locked)
         return;
     struct server *s = v->server;
     if (s->focused == v)
         return;
+    xwayland_unfocus(s);
     struct view *previous = s->focused;
     if (previous && previous->focus.mapped)
         wlr_xdg_toplevel_set_activated(previous->xdg, false);
     s->focused = v;
-    if (previous)
+    if (previous) {
         borders(previous);
+        if (previous->foreign)
+            wlr_foreign_toplevel_handle_v1_set_activated(previous->foreign, false);
+    }
     borders(v);
+    if (v->foreign)
+        wlr_foreign_toplevel_handle_v1_set_activated(v->foreign, true);
     wlr_scene_node_raise_to_top(&v->tree->node);
-    wlr_scene_node_raise_to_top(&v->projection->node);
-    camera_refresh(s);
+
     wlr_xdg_toplevel_set_activated(v->xdg, true);
     if (!s->layer_focus)
         keyboard_focus(s, v->xdg->base->surface);
 }
 void view_cycle(struct server *s) {
-    struct focus_node *next = focus_next(&s->views, s->focused ? &s->focused->focus : NULL);
-    if (next) {
-        struct view *v = wl_container_of(next, v, focus);
-        camera_select(s, v);
-    }
+    if (s->locked)
+        return;
+    struct wl_list *head = &s->views, *start = s->focused ? &s->focused->focus.link : head;
+    struct wl_list *it = start;
+    do {
+        it = it->next;
+        if (it == head && s->focused && xwayland_cycle(s))
+            return;
+        if (it != head) {
+            struct view *v = wl_container_of(it, v, focus.link);
+            if (v->focus.mapped && v->workspace == s->workspace && v->output &&
+                v->output->wlr->enabled) {
+                view_set_minimized(v, false);
+                view_focus(v);
+                return;
+            }
+        }
+    } while (it != start);
+    if (!s->focused)
+        xwayland_cycle(s);
 }
 struct view *view_at(struct server *s, double x, double y, struct wlr_surface **surface, double *sx,
                      double *sy) {
     *surface = NULL;
-    /* Top/overlay layers win; bottom/background are behind projected windows. */
-    struct wlr_scene_node *node = NULL;
-    for (int i = 3; i >= 2 && !node; i--)
-        node = wlr_scene_node_at(&s->layers[i]->node, x, y, sx, sy);
+    struct wlr_scene_node *node = wlr_scene_node_at(&s->scene->tree.node, x, y, sx, sy);
+    if (!node)
+        return NULL;
     struct view *hit = NULL;
-    if (!node) {
-        struct point w = canvas_to_world(s->camera, (struct point){x, y});
-        struct wlr_scene_node *child;
-        wl_list_for_each_reverse(child, &s->windows->children, link) {
-            struct view *v = child->data;
-            if (!v || !v->focus.mapped)
-                continue;
-            double local_x = v->is_fullscreen ? x - v->fullscreen_box.x : w.x - v->world.x;
-            double local_y = v->is_fullscreen ? y - v->fullscreen_box.y : w.y - v->world.y;
-            node = wlr_scene_node_at(child, child->x + local_x,
-                                     child->y + local_y, sx, sy);
-            if (node) {
-                hit = v;
-                break;
-            }
+    for (struct wlr_scene_node *p = node; p; p = p->parent ? &p->parent->node : NULL)
+        if (p->data) {
+            hit = p->data;
+            break;
         }
+    if (node->type == WLR_SCENE_NODE_BUFFER) {
+        struct wlr_scene_surface *ss =
+            wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node));
+        if (ss)
+            *surface = ss->surface;
     }
-    for (int i = 1; i >= 0 && !node; i--)
-        node = wlr_scene_node_at(&s->layers[i]->node, x, y, sx, sy);
-    if (!node || node->type != WLR_SCENE_NODE_BUFFER)
-        return NULL;
-    struct wlr_scene_surface *ss =
-        wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node));
-    if (!ss)
-        return NULL;
-    *surface = ss->surface;
     return hit;
 }
-
 void view_begin_interactive(struct view *v, enum action mode, uint32_t edges, uint32_t button) {
     struct server *s = v->server;
-    if (!v->focus.mapped || v->is_fullscreen || s->grabbed || s->overview || s->grab_mode == ACT_PAN)
+    if (!view_visible(v) || v->is_fullscreen || s->grabbed || s->locked)
         return;
     if (mode == ACT_RESIZE &&
         (!edges || (edges & ~15u) || ((edges & 3) == 3) || ((edges & 12) == 12)))
         return;
-    camera_set(s, s->camera, false);
+    if (v->maximized)
+        view_set_maximized(v, false);
+    v->snapped = false;
     s->grabbed = v;
     s->grab_mode = mode;
     s->grab_button = button;
     s->resize_edges = edges;
     s->grab_x = s->cursor->x;
     s->grab_y = s->cursor->y;
-    s->grab_world = v->world;
+    s->grab_view_x = v->x;
+    s->grab_view_y = v->y;
     struct wlr_box g = v->xdg->base->geometry;
     s->grab_geometry = (struct geometry){0, 0, g.width, g.height};
     if (mode == ACT_RESIZE)
         wlr_xdg_toplevel_set_resizing(v->xdg, true);
 }
+static void foreign_activate(struct wl_listener *l, void *data) {
+    (void)data;
+    struct view *v = wl_container_of(l, v, foreign_activate);
+    if (v->server->locked)
+        return;
+    workspace_switch(v->server, v->workspace);
+    view_set_minimized(v, false);
+    view_focus(v);
+}
+static void foreign_close(struct wl_listener *l, void *data) {
+    (void)data;
+    struct view *v = wl_container_of(l, v, foreign_close);
+    if (!v->server->locked)
+        wlr_xdg_toplevel_send_close(v->xdg);
+}
+static void foreign_minimize(struct wl_listener *l, void *data) {
+    struct view *v = wl_container_of(l, v, foreign_minimize);
+    struct wlr_foreign_toplevel_handle_v1_minimized_event *e = data;
+    if (!v->server->locked)
+        view_set_minimized(v, e->minimized);
+}
+static void foreign_maximize(struct wl_listener *l, void *data) {
+    struct view *v = wl_container_of(l, v, foreign_maximize);
+    struct wlr_foreign_toplevel_handle_v1_maximized_event *e = data;
+    if (!v->server->locked)
+        view_set_maximized(v, e->maximized);
+}
+static void foreign_fullscreen(struct wl_listener *l, void *data) {
+    struct view *v = wl_container_of(l, v, foreign_fullscreen);
+    struct wlr_foreign_toplevel_handle_v1_fullscreen_event *e = data;
+    if (!v->server->locked)
+        view_set_fullscreen(v, e->fullscreen);
+}
+static void metadata(struct wl_listener *listener, void *data);
 static void mapped(struct wl_listener *listener, void *data) {
     (void)data;
     struct view *v = wl_container_of(listener, v, map);
     struct server *s = v->server;
-    struct wlr_box g = v->xdg->base->geometry, area;
-    struct wlr_output *out = wlr_output_layout_output_at(s->layout, s->cursor->x, s->cursor->y);
-    wlr_output_layout_get_box(s->layout, out, &area);
-    struct point center = canvas_to_world(
-        s->camera, (struct point){area.x + area.width / 2.0, area.y + area.height / 2.0});
-    view_set_world(v, center.x - g.width / 2.0, center.y - g.height / 2.0);
-    wlr_scene_node_set_enabled(&v->tree->node, true);
+    v->output = output_at(s, s->cursor->x, s->cursor->y);
+    v->workspace = s->workspace;
     v->focus.mapped = true;
-    if (v->xdg->requested.fullscreen)
+    v->minimized = false;
+    struct wlr_box g = v->xdg->base->geometry;
+    struct wlr_box area = v->output ? v->output->usable : (struct wlr_box){0, 0, 1280, 720};
+    struct wlr_box box = {0};
+    if (v->output)
+        wlr_output_layout_get_box(s->layout, v->output->wlr, &box);
+    struct geometry center =
+        placement_center((struct geometry){area.x - box.x, area.y - box.y, area.width, area.height},
+                         g.width, g.height);
+    v->x = center.x;
+    v->y = center.y;
+    const struct window_rule *matched = NULL;
+    for (size_t i = 0; i < s->config.rule_count; i++) {
+        const struct window_rule *rule = &s->config.rules[i];
+        if ((*rule->app_id && fnmatch(rule->app_id, v->xdg->app_id ? v->xdg->app_id : "", 0)) ||
+            (*rule->title && fnmatch(rule->title, v->xdg->title ? v->xdg->title : "", 0)))
+            continue;
+        matched = rule;
+        if (rule->workspace)
+            v->workspace = rule->workspace - 1;
+        struct output *o;
+        wl_list_for_each(o, &s->outputs, link) if (!strcmp(o->wlr->name, rule->output) &&
+                                                   o->wlr->enabled) v->output = o;
+        if (rule->position) {
+            v->x = rule->x;
+            v->y = rule->y;
+        }
+        if (rule->width || rule->height)
+            wlr_xdg_toplevel_set_size(v->xdg, rule->width ? rule->width : g.width,
+                                      rule->height ? rule->height : g.height);
+        break;
+    }
+    v->foreign = wlr_foreign_toplevel_handle_v1_create(s->foreign_manager);
+    if (v->foreign) {
+        metadata(&v->title, NULL);
+        rw_listen(&v->foreign->events.request_activate, &v->foreign_activate, foreign_activate);
+        rw_listen(&v->foreign->events.request_close, &v->foreign_close, foreign_close);
+        rw_listen(&v->foreign->events.request_minimize, &v->foreign_minimize, foreign_minimize);
+        rw_listen(&v->foreign->events.request_maximize, &v->foreign_maximize, foreign_maximize);
+        rw_listen(&v->foreign->events.request_fullscreen, &v->foreign_fullscreen,
+                  foreign_fullscreen);
+        if (v->output)
+            wlr_foreign_toplevel_handle_v1_output_enter(v->foreign, v->output->wlr);
+    }
+    view_refresh(v);
+    if (v->xdg->requested.maximized || (matched && matched->maximized))
+        view_set_maximized(v, true);
+    if (v->xdg->requested.fullscreen || (matched && matched->fullscreen))
         view_set_fullscreen(v, true);
-    camera_reflow(s);
-    camera_refresh(s);
-    view_focus(v);
+    if (view_visible(v))
+        view_focus(v);
 }
 static void unmapped(struct wl_listener *listener, void *data) {
     (void)data;
@@ -132,8 +221,16 @@ static void unmapped(struct wl_listener *listener, void *data) {
         v->is_fullscreen = false;
         wlr_xdg_toplevel_set_fullscreen(v->xdg, false);
     }
-    camera_reflow(s);
-    wlr_scene_node_set_enabled(&v->projection->node, false);
+    if (v->foreign) {
+        rw_unlisten(&v->foreign_activate);
+        rw_unlisten(&v->foreign_close);
+        rw_unlisten(&v->foreign_minimize);
+        rw_unlisten(&v->foreign_maximize);
+        rw_unlisten(&v->foreign_fullscreen);
+        wlr_foreign_toplevel_handle_v1_destroy(v->foreign);
+        v->foreign = NULL;
+    }
+    v->maximized = v->snapped = false;
     if (s->grabbed == v) {
         s->grabbed = NULL;
         s->grab_mode = ACT_NONE;
@@ -145,19 +242,21 @@ static void unmapped(struct wl_listener *listener, void *data) {
         if (!s->shutting_down)
             view_cycle(s);
     }
+    idle_refresh(s);
 }
 static void commit(struct wl_listener *listener, void *data) {
     (void)data;
     struct view *v = wl_container_of(listener, v, commit);
     borders(v);
-    if (v->focus.mapped)
-        camera_reflow(v->server);
-    camera_refresh(v->server);
+
     if (v->xdg->base->initial_commit) {
         wlr_xdg_toplevel_set_size(v->xdg, 0, 0);
         /* Use the version bound by this client, not the advertised global. */
         if (wl_resource_get_version(v->xdg->resource) >= XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION)
-            wlr_xdg_toplevel_set_wm_capabilities(v->xdg, WLR_XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN);
+            wlr_xdg_toplevel_set_wm_capabilities(v->xdg,
+                                                 WLR_XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN |
+                                                     WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE |
+                                                     WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE);
     }
 }
 static void destroyed(struct wl_listener *listener, void *data) {
@@ -180,10 +279,12 @@ static void destroyed(struct wl_listener *listener, void *data) {
     wl_list_remove(&v->resize.link);
     wl_list_remove(&v->maximize.link);
     wl_list_remove(&v->fullscreen.link);
+    rw_unlisten(&v->minimize);
+    rw_unlisten(&v->title);
+    rw_unlisten(&v->app_id);
     wl_list_remove(&v->focus.link);
     v->xdg->base->data = NULL;
     wlr_scene_node_destroy(&v->tree->node);
-    wlr_scene_node_destroy(&v->projection->node);
     free(v);
 }
 static bool valid_request(struct view *v, struct wlr_seat_client *client, uint32_t serial) {
@@ -214,47 +315,27 @@ static void resize(struct wl_listener *listener, void *data) {
 static void maximize(struct wl_listener *listener, void *data) {
     (void)data;
     struct view *v = wl_container_of(listener, v, maximize);
-    if (v->xdg->base->initialized)
+    if (v->focus.mapped)
+        view_set_maximized(v, v->xdg->requested.maximized);
+    else if (v->xdg->base->initialized)
         wlr_xdg_surface_schedule_configure(v->xdg->base);
 }
-void view_set_fullscreen(struct view *v, bool enabled) {
-    struct server *s = v->server;
-    if (!v->focus.mapped || s->grabbed || s->grab_mode == ACT_PAN || v->is_fullscreen == enabled)
-        return;
-    if (enabled) {
-        struct wlr_output *out = wlr_output_layout_output_at(s->layout, s->cursor->x, s->cursor->y);
-        wlr_output_layout_get_box(s->layout, out, &v->fullscreen_box);
-        if (v->fullscreen_box.width <= 0 || v->fullscreen_box.height <= 0)
-            return;
-        v->restore_width = v->xdg->base->geometry.width;
-        v->restore_height = v->xdg->base->geometry.height;
-        wlr_xdg_toplevel_set_size(v->xdg, v->fullscreen_box.width, v->fullscreen_box.height);
-    } else {
-        wlr_xdg_toplevel_set_size(v->xdg, v->restore_width, v->restore_height);
-    }
-    v->is_fullscreen = enabled;
-    wlr_xdg_toplevel_set_fullscreen(v->xdg, enabled);
-    camera_refresh(s);
-    pointer_update(s, 0);
+static void minimize(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct view *v = wl_container_of(listener, v, minimize);
+    view_set_minimized(v, true);
 }
-void view_fullscreen_reflow(struct server *s) {
-    struct view *v;
-    wl_list_for_each(v, &s->views, focus.link) {
-        if (!v->is_fullscreen)
-            continue;
-        struct wlr_output *out = wlr_output_layout_output_at(s->layout,
-            v->fullscreen_box.x + v->fullscreen_box.width / 2.0,
-            v->fullscreen_box.y + v->fullscreen_box.height / 2.0);
-        if (!out) {
-            view_set_fullscreen(v, false);
-            continue;
-        }
-        struct wlr_box box;
-        wlr_output_layout_get_box(s->layout, out, &box);
-        if (box.width != v->fullscreen_box.width || box.height != v->fullscreen_box.height)
-            wlr_xdg_toplevel_set_size(v->xdg, box.width, box.height);
-        v->fullscreen_box = box;
-    }
+static void metadata(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct view *v = wl_container_of(listener, v, title);
+    if (!v->foreign)
+        return;
+    wlr_foreign_toplevel_handle_v1_set_title(v->foreign, v->xdg->title ? v->xdg->title : "");
+    wlr_foreign_toplevel_handle_v1_set_app_id(v->foreign, v->xdg->app_id ? v->xdg->app_id : "");
+}
+static void app_id(struct wl_listener *listener, void *data) {
+    struct view *v = wl_container_of(listener, v, app_id);
+    metadata(&v->title, data);
 }
 static void fullscreen(struct wl_listener *listener, void *data) {
     (void)data;
@@ -275,12 +356,9 @@ void toplevel_new(struct wl_listener *listener, void *data) {
     v->server = s;
     v->xdg = xdg;
     v->tree = wlr_scene_tree_create(s->windows);
-    v->projection = wlr_scene_tree_create(s->projected_windows);
-    if (!v->tree || !v->projection || !wlr_scene_xdg_surface_create(v->tree, xdg->base)) {
+    if (!v->tree || !wlr_scene_xdg_surface_create(v->tree, xdg->base)) {
         if (v->tree)
             wlr_scene_node_destroy(&v->tree->node);
-        if (v->projection)
-            wlr_scene_node_destroy(&v->projection->node);
         free(v);
         wl_client_post_no_memory(wl_resource_get_client(xdg->resource));
         return;
@@ -290,7 +368,6 @@ void toplevel_new(struct wl_listener *listener, void *data) {
         v->border[i] = wlr_scene_rect_create(v->tree, 1, 1, color);
         if (!v->border[i]) {
             wlr_scene_node_destroy(&v->tree->node);
-            wlr_scene_node_destroy(&v->projection->node);
             free(v);
             wl_client_post_no_memory(wl_resource_get_client(xdg->resource));
             return;
@@ -308,6 +385,9 @@ void toplevel_new(struct wl_listener *listener, void *data) {
     rw_listen(&xdg->events.request_resize, &v->resize, resize);
     rw_listen(&xdg->events.request_maximize, &v->maximize, maximize);
     rw_listen(&xdg->events.request_fullscreen, &v->fullscreen, fullscreen);
+    rw_listen(&xdg->events.request_minimize, &v->minimize, minimize);
+    rw_listen(&xdg->events.set_title, &v->title, metadata);
+    rw_listen(&xdg->events.set_app_id, &v->app_id, app_id);
 }
 struct popup {
     struct server *server;
@@ -327,23 +407,8 @@ static void popup_position(struct popup *p) {
     struct wlr_box box;
     struct wlr_output *out = wlr_output_layout_output_at(p->server->layout, x, y);
     wlr_output_layout_get_box(p->server->layout, out, &box);
-    struct view *v = tree->node.data;
-    if (v && v->is_fullscreen) {
-        box = (struct wlr_box){root->geometry.x, root->geometry.y,
-                               v->fullscreen_box.width, v->fullscreen_box.height};
-    } else if (v) {
-        struct point screen = canvas_to_screen(p->server->camera, v->world);
-        out = wlr_output_layout_output_at(p->server->layout, screen.x, screen.y);
-        wlr_output_layout_get_box(p->server->layout, out, &box);
-        struct point origin = canvas_to_world(p->server->camera, (struct point){box.x, box.y});
-        double z = p->server->camera.zoom;
-        box = (struct wlr_box){(int)(origin.x - v->world.x) + root->geometry.x,
-                               (int)(origin.y - v->world.y) + root->geometry.y,
-                               (int)(box.width / z), (int)(box.height / z)};
-    } else {
-        box.x += root->geometry.x - x;
-        box.y += root->geometry.y - y;
-    }
+    box.x += root->geometry.x - x;
+    box.y += root->geometry.y - y;
     wlr_xdg_popup_unconstrain_from_box(p->xdg, &box);
 }
 static void popup_commit(struct wl_listener *listener, void *data) {

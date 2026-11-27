@@ -1,12 +1,13 @@
 project(
     'rustwood-wm',
     'c',
-    version: '0.0.1',
+    version: '0.1.0',
     default_options: ['c_std=c17', 'warning_level=3', 'werror=true'],
 )
 add_project_arguments('-D_POSIX_C_SOURCE=200809L', language: 'c')
 xkb = dependency('xkbcommon')
 wayland_util = dependency('wayland-server')
+threads = dependency('threads')
 math = meson.get_compiler('c').find_library('m')
 inc = include_directories('include', 'third_party/tomlc99')
 toml = static_library(
@@ -16,7 +17,7 @@ toml = static_library(
 )
 policy = static_library(
     'rustwood-policy',
-    ['src/config/config.c', 'src/window/policy.c', 'src/window/canvas.c', 'src/core/motion.c'],
+    ['src/config/config.c', 'src/window/policy.c'],
     include_directories: inc,
     dependencies: [xkb, wayland_util, math],
 )
@@ -42,10 +43,12 @@ if get_option('compositor')
         'rustwood-core',
         [
             'src/core/server.c',
-            'src/core/camera.c',
-            'src/core/diagnostics.c',
+            'src/core/runtime.c',
+            'src/core/protocols.c',
+            'src/window/xwayland.c',
             'src/output/output.c',
             'src/window/view.c',
+            'src/window/workspace.c',
             'src/window/layer.c',
             'src/input/keyboard.c',
             'src/input/pointer.c',
@@ -54,14 +57,14 @@ if get_option('compositor')
             layer_header,
         ],
         include_directories: inc,
-        dependencies: [wlr, wayland, xkb, math],
+        dependencies: [wlr, wayland, xkb, math, threads],
         c_args: ['-DWLR_USE_UNSTABLE'],
     )
     compositor = executable(
         'rustwood-wm',
         ['src/main.c', xdg_header],
         include_directories: inc,
-        dependencies: [wlr, wayland, xkb, math],
+        dependencies: [wlr, wayland, xkb, math, threads],
         link_with: [compositor_core, policy, toml],
         c_args: ['-DWLR_USE_UNSTABLE'],
         install: false,
@@ -70,11 +73,14 @@ if get_option('compositor')
         'headless-driver',
         ['tests/headless.c', xdg_header],
         include_directories: inc,
-        dependencies: [wlr, wayland, xkb, math],
+        dependencies: [wlr, wayland, xkb, math, threads],
         link_with: [compositor_core, policy, toml],
         c_args: ['-DWLR_USE_UNSTABLE'],
         link_args: ['-Wl,--wrap=wlr_xdg_toplevel_set_wm_capabilities'],
     )
+    benchmark = executable('idle-benchmark', ['tests/benchmark.c', xdg_header],
+        include_directories: inc, dependencies: [wlr, wayland, xkb, math, threads],
+        link_with: [compositor_core, policy, toml], c_args: ['-DWLR_USE_UNSTABLE'])
     client_header = custom_target(
         'xdg-shell-client-header',
         input: xdg_xml,
@@ -104,6 +110,14 @@ if get_option('compositor')
         ['tests/client.c', client_header, client_code, layer_client_header, layer_client_code],
         dependencies: dependency('wayland-client'),
     )
+    lock_xml = protocols.get_variable(pkgconfig: 'pkgdatadir') / 'staging/ext-session-lock/ext-session-lock-v1.xml'
+    lock_header = custom_target('session-lock-client-header', input: lock_xml,
+        output: 'session-lock-client.h', command: [scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+    lock_code = custom_target('session-lock-client-code', input: lock_xml,
+        output: 'session-lock-client.c', command: [scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+    locker = executable('lock-client', ['tests/lock-client.c', lock_header, lock_code],
+        dependencies: dependency('wayland-client'))
+    xclient = executable('x11-client', 'tests/x11-client.c', dependencies: dependency('xcb'))
     renderer_probe = executable('wlroots-renderer-probe', 'tests/renderer_probe.c',
         dependencies: [wlr, wayland], c_args: ['-DWLR_USE_UNSTABLE'])
     test('wlroots-renderer-probe', renderer_probe, suite: 'driver-diagnostics', timeout: 30)
@@ -134,7 +148,8 @@ if get_option('compositor')
         )
     endforeach
     python = find_program('python3')
-    test('canvas-update', python, args: [files('tests/canvas_update.py'), compositor], timeout: 30)
+    test('upgrade-rollback', python, args: [files('tests/upgrade.py')], timeout: 20)
+    test('runtime-integration', python, args: [files('tests/runtime.py'), compositor, client, locker], timeout: 60)
     test('session-integration', python, args: [files('tests/session.py'), compositor], timeout: 30)
     test(
         'nested-launcher',
@@ -157,6 +172,3 @@ unit = executable(
     link_with: [policy, toml],
 )
 test('unit', unit, args: [meson.project_source_root() / 'config/default.toml'])
-motion_tests = executable('motion-tests', 'tests/motion.c', include_directories: inc,
-    dependencies: [xkb, wayland_util, math], link_with: [policy, toml])
-test('camera-motion', motion_tests)

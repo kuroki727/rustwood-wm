@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ("usr/local/libexec/rustwood-wm", "usr/local/bin/rustwood-session",
-         "usr/share/wayland-sessions/rustwood-wm.desktop")
+         "usr/share/wayland-sessions/rustwood-wm.desktop", "usr/local/bin/rustwoodctl")
 MANIFEST = "usr/local/share/rustwood-wm/session-files.json"
 
 
@@ -51,7 +51,7 @@ def run(args):
     owned = {}
     if manifest.exists():
         owned = json.loads(manifest.read_text())
-        if not isinstance(owned, dict) or set(owned) != set(FILES):
+        if not isinstance(owned, dict) or set(owned) not in (set(FILES), set(FILES[:-1])):
             raise RuntimeError("invalid Rustwood session manifest")
     for name in FILES:
         path = paths[name]
@@ -81,7 +81,8 @@ def run(args):
     subprocess.run(["desktop-file-validate", str(desktop)], check=True)
     contents = {FILES[0]: (binary.read_bytes(), 0o755),
                 FILES[1]: ((ROOT / "scripts/rustwood-session").read_bytes(), 0o755),
-                FILES[2]: (desktop.read_bytes(), 0o644)}
+                FILES[2]: (desktop.read_bytes(), 0o644),
+                FILES[3]: ((ROOT / "scripts/rustwoodctl").read_bytes(), 0o755)}
     contents[MANIFEST] = (json.dumps({name: digest(data) for name, (data, _) in contents.items()},
                                   indent=2).encode() + b"\n", 0o644)
     backups = {name: (path.read_bytes(), path.stat().st_mode & 0o777) if path.exists() else None

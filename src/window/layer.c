@@ -11,6 +11,8 @@ struct layer_view {
 };
 
 void layer_restore_focus(struct server *s) {
+    if (s->locked)
+        return;
     s->layer_focus = NULL;
     /* Overlay takes precedence over top; most recently mapped peer wins. */
     for (int level = 3; level >= 0; level--) {
@@ -25,7 +27,9 @@ void layer_restore_focus(struct server *s) {
             }
         }
     }
-    if (s->focused)
+    if (xwayland_focus(s))
+        keyboard_focus(s, xwayland_focus(s));
+    else if (s->focused)
         keyboard_focus(s, s->focused->xdg->base->surface);
     else
         wlr_seat_keyboard_clear_focus(s->seat);
@@ -51,7 +55,9 @@ void layers_arrange(struct server *s) {
                 }
             }
         }
+        o->usable = usable;
     }
+    views_reflow(s);
 }
 static void commit(struct wl_listener *listener, void *data) {
     (void)data;
@@ -75,6 +81,7 @@ static void unmap(struct wl_listener *listener, void *data) {
     struct layer_view *v = wl_container_of(listener, v, unmap);
     if (v->server->layer_focus == v->surface->surface)
         layer_restore_focus(v->server);
+    idle_refresh(v->server);
     /* wlroots resets configure serials after unmap listeners return.
      * Arrange on the following commit, after that reset has completed. */
 }

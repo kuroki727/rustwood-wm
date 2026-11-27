@@ -13,6 +13,7 @@
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
+#include <wlr/xwayland/xwayland.h>
 void rw_listen(struct wl_signal *signal, struct wl_listener *listener, wl_notify_func_t callback) {
     listener->notify = callback;
     wl_signal_add(signal, listener);
@@ -36,10 +37,15 @@ static int terminate_signal(int number, void *data) {
 }
 static int child_signal(int number, void *data) {
     (void)number;
-    (void)data;
+    struct server *s = data;
     int status;
-    pid_t pid;
-    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+    struct child_process *child, *tmp;
+    wl_list_for_each_safe(child, tmp, &s->children, link) {
+        pid_t pid = waitpid(child->pid, &status, WNOHANG);
+        if (pid <= 0)
+            continue;
+        wl_list_remove(&child->link);
+        free(child);
         if (WIFEXITED(status) && WEXITSTATUS(status) != 0)
             log_msg(LOG_WARN, "child %ld exited with status %d", (long)pid, WEXITSTATUS(status));
         else if (WIFSIGNALED(status))
@@ -93,14 +99,15 @@ static void layout_changed(struct wl_listener *listener, void *data) {
     if (s->shutting_down)
         return;
     layers_arrange(s);
-    view_fullscreen_reflow(s);
-    camera_reflow(s);
-    camera_refresh(s);
+    views_reflow(s);
+    lock_reflow(s);
+    output_publish(s);
 }
 bool server_init(struct server *s, bool create_socket) {
+    wl_list_init(&s->children);
     wl_list_init(&s->outputs);
-    wl_list_init(&s->projections);
-    s->camera = s->camera_target = (struct camera){0, 0, s->config.default_zoom};
+    wl_list_init(&s->lock_surfaces);
+    wl_list_init(&s->xviews);
     wl_list_init(&s->layer_views);
     wl_list_init(&s->views);
     wl_list_init(&s->keyboards);
@@ -134,8 +141,9 @@ bool server_init(struct server *s, bool create_socket) {
     s->allocator = wlr_allocator_autocreate(s->backend, s->renderer);
     if (!s->allocator)
         return false;
-    if (!wlr_compositor_create(s->display, 6, s->renderer) ||
-        !wlr_subcompositor_create(s->display) || !wlr_data_device_manager_create(s->display))
+    struct wlr_compositor *compositor = wlr_compositor_create(s->display, 6, s->renderer);
+    if (!compositor || !wlr_subcompositor_create(s->display) ||
+        !wlr_data_device_manager_create(s->display))
         return false;
     s->layout = wlr_output_layout_create(s->display);
     s->scene = wlr_scene_create();
@@ -145,21 +153,21 @@ bool server_init(struct server *s, bool create_socket) {
     s->backgrounds = wlr_scene_tree_create(&s->scene->tree);
     for (int i = 0; i < 2; i++)
         s->layers[i] = wlr_scene_tree_create(&s->scene->tree);
-    s->diagnostic_grid = wlr_scene_tree_create(&s->scene->tree);
-    s->world_scene = wlr_scene_create();
-    if (!s->world_scene)
-        return false;
-    s->windows = wlr_scene_tree_create(&s->world_scene->tree);
-    /* Projected windows live between bottom and top layer-shell trees. */
-    s->projected_windows = wlr_scene_tree_create(&s->scene->tree);
-    for (int i = 2; i < 4; i++)
-        s->layers[i] = wlr_scene_tree_create(&s->scene->tree);
+    s->windows = wlr_scene_tree_create(&s->scene->tree);
+    s->layers[2] = wlr_scene_tree_create(&s->scene->tree);
+    s->fullscreen_windows = wlr_scene_tree_create(&s->scene->tree);
+    s->layers[3] = wlr_scene_tree_create(&s->scene->tree);
+    s->lock_tree = wlr_scene_tree_create(&s->scene->tree);
     for (int i = 0; i < 4; i++)
         if (!s->layers[i])
             return false;
-    s->diagnostic_hud = wlr_scene_tree_create(&s->scene->tree);
-    if (!s->diagnostic_grid || !s->diagnostic_hud || !s->projected_windows)
+    if (!s->lock_tree || !s->fullscreen_windows)
         return false;
+    const float black[4] = {0, 0, 0, 1};
+    s->lock_background = wlr_scene_rect_create(s->lock_tree, 1, 1, black);
+    if (!s->lock_background)
+        return false;
+    wlr_scene_node_set_enabled(&s->lock_tree->node, false);
     struct wlr_layer_shell_v1 *layer_shell = wlr_layer_shell_v1_create(s->display, 4);
     if (!layer_shell)
         return false;
@@ -172,7 +180,7 @@ bool server_init(struct server *s, bool create_socket) {
         return false;
     rw_listen(&s->shell->events.new_toplevel, &s->new_toplevel, toplevel_new);
     rw_listen(&s->shell->events.new_popup, &s->new_popup, popup_new);
-    if (!input_init(s) || !camera_init(s))
+    if (!input_init(s) || !protocols_init(s))
         return false;
     rw_listen(&s->backend->events.new_output, &s->new_output, output_new);
     rw_listen(&s->backend->events.new_input, &s->new_input, input_new);
@@ -200,6 +208,20 @@ bool server_init(struct server *s, bool create_socket) {
             return false;
         }
     }
+    if (create_socket) {
+        setenv("WAYLAND_DISPLAY", s->socket, 1);
+        unsetenv("WAYLAND_SOCKET");
+        unsetenv("DISPLAY");
+        s->xwayland = wlr_xwayland_create(s->display, compositor, true);
+        if (s->xwayland) {
+            wlr_xwayland_set_seat(s->xwayland, s->seat);
+            rw_listen(&s->xwayland->events.new_surface, &s->new_xsurface, xwayland_new);
+            setenv("DISPLAY", s->xwayland->display_name, 1);
+        } else
+            log_msg(LOG_WARN, "XWayland unavailable");
+        if (!runtime_init(s))
+            return false;
+    }
     if (!wlr_backend_start(s->backend) || s->failed) {
         log_msg(LOG_ERROR, "backend start failed");
         return false;
@@ -211,23 +233,28 @@ bool server_init(struct server *s, bool create_socket) {
     if (s->session && create_socket) {
         setenv("WAYLAND_DISPLAY", s->socket, 1);
         if (getenv("RUSTWOOD_SESSION_PRIVATE_BUS")) {
-            pid_t pid = fork();
-            if (pid == 0) {
-                execlp("dbus-update-activation-environment", "dbus-update-activation-environment",
-                       "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE",
-                       "XDG_SESSION_DESKTOP", (char *)NULL);
-                _exit(127);
-            }
-            if (pid < 0)
-                log_msg(LOG_WARN, "cannot publish private D-Bus activation environment");
+            spawn_program(s,
+                          "dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP "
+                          "XDG_SESSION_TYPE XDG_SESSION_DESKTOP",
+                          true);
         }
     }
-    if (create_socket)
+    if (create_socket) {
         log_msg(LOG_INFO, "WAYLAND_DISPLAY=%s", s->socket);
+        for (size_t i = 0; i < s->config.autostart_count; i++)
+            spawn_program(s, s->config.autostart[i], true);
+    }
     return true;
 }
 void server_finish(struct server *s) {
     s->shutting_down = true;
+    runtime_finish(s);
+    protocols_finish(s);
+    rw_unlisten(&s->new_xsurface);
+    if (s->xwayland) {
+        wlr_xwayland_destroy(s->xwayland);
+        s->xwayland = NULL;
+    }
     if (s->display)
         wl_display_destroy_clients(s->display);
     rw_unlisten(&s->new_input);
@@ -254,8 +281,6 @@ void server_finish(struct server *s) {
         wlr_xcursor_manager_destroy(s->cursor_mgr);
     if (s->cursor)
         wlr_cursor_destroy(s->cursor);
-    if (s->world_scene)
-        wlr_scene_node_destroy(&s->world_scene->tree.node);
     if (s->scene)
         wlr_scene_node_destroy(&s->scene->tree.node);
     if (s->layout)
@@ -272,4 +297,10 @@ void server_finish(struct server *s) {
         wl_event_source_remove(s->sigchld);
     if (s->display)
         wl_display_destroy(s->display);
+    struct child_process *child, *tmp;
+    wl_list_for_each_safe(child, tmp, &s->children, link) {
+        waitpid(child->pid, NULL, WNOHANG);
+        wl_list_remove(&child->link);
+        free(child);
+    }
 }
